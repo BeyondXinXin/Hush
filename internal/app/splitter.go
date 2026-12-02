@@ -1,0 +1,97 @@
+package app
+
+import (
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
+
+	"github.com/BeyondXinXin/Hush/internal/theme"
+)
+
+// Splitter is the hairline between two regions, which the pointer drags to
+// resize one of them, *Value DIPs long, between Min and Max (Size). A double click
+// puts it back at Reset; the arrow keys move it while it has the focus.
+type Splitter struct {
+	Value           *float32
+	Min, Max, Reset float32
+	// Across lays the line across a column, between a region and the one
+	// below it, for a height; otherwise it runs down a row, for a width.
+	Across bool
+	// Reverse grows the value as the pointer moves up or left, for a region
+	// after the line, as the bottom panel.
+	Reverse bool
+	// Label names the splitter for assistive technology.
+	Label string
+}
+
+// splitterOvershoot keys how far the pointer went past where the line
+// stopped at Min or Max, so that coming back moves it only once the pointer
+// is over it again.
+type splitterOvershoot struct{}
+
+// Build creates the draggable grip between regions.
+func (s Splitter) Build(c *ui.Context) ui.Element {
+	p := theme.Current()
+	overlap := -(theme.SplitterGrip - theme.Hairline) / 2
+	var e ui.Element
+	if s.Across {
+		e = ui.Row(c).Height(theme.SplitterGrip).Gap(theme.Space2).AlignItems(ui.Center).
+			Background(p.Base).Cursor(ui.CursorResizeNS)
+	} else {
+		e = ui.Row(c).Width(theme.SplitterGrip).Margin(0, overlap).AlignItems(ui.Stretch).Cursor(ui.CursorResizeEW)
+	}
+	e.Justify(ui.Center).ZIndex(1).Shrink(0).Focusable().FocusRing(false).Role(ui.RoleSplitter).Label(s.Label)
+
+	over := ui.Local(e, splitterOvershoot{}, func() float32 { return 0 })
+	dx, dy, held := e.Dragged()
+	switch {
+	case held:
+		d := dx
+		if s.Across {
+			d = dy
+		}
+		if s.Reverse {
+			d = -d
+		}
+		want := s.Size() + d + *over
+		*s.Value = s.clamp(want)
+		*over = want - *s.Value
+	case e.DoubleClicked():
+		*s.Value, *over = s.Reset, 0
+	default:
+		*over = 0
+	}
+	back, forth := ui.KeyLeft, ui.KeyRight
+	if s.Across {
+		back, forth = ui.KeyUp, ui.KeyDown
+	}
+	if s.Reverse {
+		back, forth = forth, back
+	}
+	e.OnShortcut(0, back, func() { *s.Value = s.clamp(s.Size() - theme.Space10) })
+	e.OnShortcut(0, forth, func() { *s.Value = s.clamp(s.Size() + theme.Space10) })
+
+	line := p.Line
+	if held || e.Hovered() || e.FocusVisible() {
+		line = p.Accent
+	}
+	e.Children(func() {
+		if s.Across {
+			color := p.BreadcrumbText.Alpha(0.5)
+			if held || e.Hovered() || e.FocusVisible() {
+				color = p.Text
+			}
+			for range 3 {
+				ui.Box(c).Size(theme.Space2, theme.Space2).Radius(theme.Space1).Background(color).PassThrough()
+			}
+		} else {
+			ui.Box(c).Width(theme.Hairline).Background(line)
+		}
+	})
+	return e
+}
+
+// Size is the size the region shows at: *Value within Min and Max. Max
+// may follow the window, so *Value keeps what the user chose for when there
+// is room again.
+func (s Splitter) Size() float32 { return s.clamp(*s.Value) }
+
+func (s Splitter) clamp(v float32) float32 { return max(s.Min, min(v, s.Max)) }

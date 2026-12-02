@@ -1,0 +1,6 @@
+Windows adaptation by BeyondXinXin, 2026-12-02.
+Huncrow: https://github.com/Licoy/huncrow/tree/dbe568a286161f4c0071df6a90777ae9b574f97e (AGPL-3.0, see /LICENSE).
+MyGo v0.10.0: https://github.com/egoist/mygo/tree/ebde9399baf2734b3361856a53f4036859973d1d (MIT, see /internal/mygo/LICENSE). The Windows resource writer in cmd/winres is also adapted from MyGo.
+Ghostty VT: https://github.com/ghostty-org/ghostty/tree/befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028 (MIT, see ghostty-LICENSE).
+Embedded Windows x64 DLL: https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-windows-amd64.dll (SHA-256 53e8e2dd979702e8f2c48107af19be5a76efc2e88eb7cf1097218e899665da41).
+One Dark Pro 3.20.7: https://github.com/Binaryify/OneDark-Pro/blob/c2f18e25bd971c25dbbdb15df153d5fefd62b5cf/themes/OneDark-Pro.json (MIT, see one-dark-pro-LICENSE).

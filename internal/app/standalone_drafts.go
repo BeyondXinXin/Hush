@@ -1,0 +1,119 @@
+package app
+
+import (
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/BeyondXinXin/Hush/internal/document"
+	"github.com/BeyondXinXin/Hush/internal/session"
+	"github.com/BeyondXinXin/Hush/locales"
+)
+
+func (w *Workbench) openStandaloneFile(path string, preview bool) *docTab {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !utf8.ValidString(path) || strings.ContainsRune(path, 0) {
+		w.toast(locales.OpenDocumentFailed(fs.ErrInvalid.Error()))
+		return nil
+	}
+	if !w.ensureStandaloneDrafts(func() { w.openStandaloneFile(path, preview) }, nil) {
+		return nil
+	}
+	return w.openDocument(path, preview, w.activeGroup, standaloneDocument)
+}
+
+type standaloneOpen struct {
+	open, failed func()
+}
+
+// ensureStandaloneDrafts queues an open until recovery and ownership are ready.
+func (w *Workbench) ensureStandaloneDrafts(open, failed func()) bool {
+	if w.shutDown {
+		return false
+	}
+	if w.standaloneDrafts != nil || w.standaloneBusy || w.stateDir() == "" {
+		return true
+	}
+	w.standalonePending = append(w.standalonePending, standaloneOpen{open, failed})
+	if w.standaloneLoad == nil {
+		w.loadStandaloneDrafts(false)
+	}
+	return false
+}
+
+func openStandaloneDrafts(dir string, fallback document.Encoding, recoverOnly bool) loadedDrafts {
+	owner, err := session.ClaimStandaloneDrafts(dir, recoverOnly)
+	drafts := readDraftOwner(owner, err, nil, fallback)
+	if recoverOnly && drafts.err == nil && len(drafts.records) == 0 {
+		closeDraftOwner(drafts.owner)
+		return loadedDrafts{}
+	}
+	return drafts
+}
+
+// Startup only takes ownership if there is a draft to restore. An explicit
+// open waits for ownership before presenting an editable standalone tab.
+func (w *Workbench) loadStandaloneDrafts(recoverOnly bool) {
+	dir := w.stateDir()
+	if dir == "" {
+		return
+	}
+	// Only the UI or shutdown consumes the result. The worker can publish it
+	// even when the window can no longer run the queued update.
+	load := make(chan loadedDrafts, 1)
+	w.standaloneLoad = load
+	fallback := w.fallbackEncoding()
+	go func() {
+		load <- openStandaloneDrafts(dir, fallback, recoverOnly)
+		w.update(func() {
+			if w.standaloneLoad == load {
+				w.finishStandaloneDraftLoad(<-load, recoverOnly)
+			}
+		})
+	}()
+}
+
+func (w *Workbench) finishStandaloneDraftLoad(drafts loadedDrafts, recoverOnly bool) {
+	w.standaloneLoad = nil
+	switch {
+	case errors.Is(drafts.err, session.ErrDraftsInUse):
+		w.standaloneBusy = true
+		w.resumeStandaloneOpens(false)
+	case drafts.err != nil:
+		closeDraftOwner(drafts.owner)
+		msg := locales.DraftRestoreFailed(drafts.err.Error())
+		w.logf(outputApp, true, msg)
+		w.toast(msg)
+		w.resumeStandaloneOpens(true)
+	case drafts.owner != nil:
+		w.installDrafts(drafts, true)
+		w.resumeStandaloneOpens(false)
+	case len(w.standalonePending) != 0:
+		w.loadStandaloneDrafts(false)
+	}
+}
+
+func (w *Workbench) resumeStandaloneOpens(failed bool) {
+	pending := w.standalonePending
+	w.standalonePending = nil
+	for _, req := range pending {
+		if !failed {
+			req.open()
+		} else if req.failed != nil {
+			req.failed()
+		}
+	}
+}
+
+func (w *Workbench) closeStandaloneDrafts() {
+	if load := w.standaloneLoad; load != nil {
+		w.standaloneLoad = nil
+		closeDraftOwner((<-load).owner)
+	}
+	w.standalonePending = nil
+	if w.standaloneDrafts != nil {
+		closeDraftOwner(w.standaloneDrafts.owner)
+		w.standaloneDrafts = nil
+	}
+}

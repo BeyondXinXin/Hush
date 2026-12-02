@@ -1,0 +1,1127 @@
+package app
+
+import (
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+
+	"github.com/BeyondXinXin/Hush/internal/mygo"
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui/editor"
+	mygomd "github.com/BeyondXinXin/Hush/internal/mygo/ui/markdown"
+
+	"github.com/BeyondXinXin/Hush/internal/document"
+	"github.com/BeyondXinXin/Hush/internal/fileicons"
+	"github.com/BeyondXinXin/Hush/internal/fsutil"
+	"github.com/BeyondXinXin/Hush/internal/icons"
+	"github.com/BeyondXinXin/Hush/internal/lsp"
+	"github.com/BeyondXinXin/Hush/internal/theme"
+	"github.com/BeyondXinXin/Hush/internal/workspace"
+	"github.com/BeyondXinXin/Hush/locales"
+)
+
+// tabKind is what a tab shows of its file.
+type tabKind int
+
+const (
+	kindLoading tabKind = iota
+	kindText
+	kindImage
+	kindVideo
+	kindAudio
+	kindBinary
+	kindTooLarge
+	kindFailed
+	// kindSettings is the settings page's tab, of no file.
+	kindSettings
+	// kindDiff is a diff of a file, whose path diffPath makes.
+	kindDiff
+)
+
+// tabInfo is a note on how a text file opened, which the info banner
+// shows.
+type tabInfo int
+
+const (
+	infoNone tabInfo = iota
+	// infoLongLine: a line too long to lay out, read-only in plain text.
+	infoLongLine
+	// infoLarge: read-only and without highlighting for its size.
+	infoLarge
+	// infoNoHighlight: without highlighting for its size.
+	infoNoHighlight
+	// infoReadOnly: a file the user cannot write.
+	infoReadOnly
+)
+
+type documentAccess uint8
+
+const (
+	workspaceDocument documentAccess = iota
+	externalDocument
+	standaloneDocument
+)
+
+func storedDocumentAccess(external bool) documentAccess {
+	if external {
+		return externalDocument
+	}
+	return workspaceDocument
+}
+
+// docTab is a tab of the editor: a file and what shows it.
+type docTab struct {
+	id       int
+	group    int // 0 = left/primary, 1 = right/secondary
+	path     string
+	untitled int // Number shared by the views of a document until its first save.
+	scope    *workspace.Workspace
+	access   documentAccess
+	// preview is the tab a single click opens, which the next one
+	// replaces, until it is edited or double-clicked.
+	preview      bool
+	kind         tabKind
+	err          error
+	st           *editor.State
+	tabHandle    ui.Handle
+	editorHandle ui.Handle
+	editorBounds ui.Rect
+	img          ui.ImageSource
+	animated     bool
+	media        tabMedia
+	// imgW and imgH are the image's size in pixels, 0 when unknown.
+	imgW, imgH int
+	info       tabInfo
+	lossy      bool
+
+	// The file as loaded or last saved.
+	enc    document.Encoding
+	eol    document.EOL
+	indent document.Indent
+	stamp  document.Stamp
+	size   int64
+
+	// savedEnc and savedEOL record the metadata last read from or written to
+	// disk; metaDirty and metaVer track pending metadata-only changes (e.g. EOL).
+	savedEnc  document.Encoding
+	savedEOL  document.EOL
+	metaDirty bool
+	metaVer   uint64
+	// savedText supplies the actual disk baseline when the buffer advanced
+	// during a save, since MyGo can only mark its current text as saved.
+	savedText *string
+	recovered bool
+
+	// Status-bar manual overrides for indentation and syntax language.
+	indentOverride bool
+	langOverride   bool
+	customLang     *editor.Language
+
+	// Per-tab native Markdown preview state.
+	mdMode markdownMode
+	mdOpts *mygomd.Options
+	mdDir  string
+
+	mdScroll           ui.ScrollState
+	mdLastEditorScroll float64
+	mdSyncInit         bool
+
+	// loadGen is the generation of the load under way or last done.
+	loadGen  uint64
+	checkGen uint64
+	pathGen  uint64
+	// saving tells a save is under way; recheck that the file changed on
+	// disk meanwhile.
+	saving, recheck, saveAgain bool
+	saveErr                    error
+	// deleted tells the file is gone from disk; conflict that it changed
+	// there while edited, which the banner asks about; force that the
+	// user keeps their version, which the next save writes over the disk's.
+	deleted, conflict, force bool
+	// goTo is where the caret goes once the file is loaded.
+	goTo *editor.Pos
+	// cliLocation is a one-based line and column to resolve after loading.
+	cliLocation [2]int
+	// goLen is how many bytes after goTo get selected, as a match of the
+	// search opens.
+	goLen int
+	// goRange selects a byte range once the file finishes loading (e.g. LSP definition).
+	goRange *lsp.Range
+	// goScroll is the vertical scroll position restored from a session, applied
+	// after the editor's first layout frame when hasScroll is true.
+	goScroll  float32
+	hasScroll bool
+	// diff is what a diff tab compares.
+	diff *diffDoc
+
+	// LSP document sync, word indexing, diagnostic backgrounds, and request state.
+	lspOpen    bool
+	outline    *tabOutline
+	lspLang    string
+	lspVer     uint64
+	lspText    string
+	diagVer    int
+	diagBgVer  uint64
+	wordsReady bool
+	wordsVer   uint64
+	comp       completionTabState
+	hover      hoverTabState
+	colSel     columnSelState
+}
+
+func (t *docTab) dirty() bool {
+	if t.recovered {
+		return true
+	}
+	if t.metaDirty || t.st == nil {
+		return t.metaDirty
+	}
+	if t.savedText == nil {
+		return t.st.Buffer.Modified()
+	}
+	return !matchesSavedText(t.st.Buffer, *t.savedText)
+}
+
+func matchesSavedText(buffer *editor.Buffer, saved string) bool {
+	if buffer.Len() != len(saved) {
+		return false
+	}
+	match := true
+	buffer.Snapshot().Chunks(0, len(saved), func(chunk string) bool {
+		match = saved[:len(chunk)] == chunk
+		saved = saved[len(chunk):]
+		return match
+	})
+	return match
+}
+
+func (t *docTab) canSaveOriginal() bool {
+	return t.kind == kindText && t.st != nil && !t.st.ReadOnly && !t.lossy
+}
+
+func (t *docTab) needsClosePrompt() bool { return t.dirty() || t.deleted || t.conflict || t.force }
+
+func (t *docTab) updateMetaDirty() {
+	t.metaDirty = t.eol != t.savedEOL || effectiveEncoding(t.enc) != effectiveEncoding(t.savedEnc)
+}
+
+func (t *docTab) savedMetadata(version uint64, enc document.Encoding, eol document.EOL) {
+	t.savedEnc, t.savedEOL = enc, eol
+	if t.metaVer == version {
+		t.enc, t.eol = enc, eol
+	}
+	t.updateMetaDirty()
+}
+
+func (t *docTab) name() string {
+	if t.untitled != 0 {
+		return locales.UntitledFile()
+	}
+	switch t.kind {
+	case kindSettings:
+		return locales.SettingsTitle()
+	case kindDiff:
+		return diffTabName(t.diff)
+	}
+	return filepath.Base(t.path)
+}
+
+// file is the file t shows, or compares; "" for none.
+func (t *docTab) file() string {
+	switch t.kind {
+	case kindSettings:
+		return ""
+	case kindDiff:
+		return t.diff.file
+	}
+	return t.path
+}
+
+func (w *Workbench) tab(id int) *docTab {
+	for _, t := range w.tabs {
+		if t.id == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (w *Workbench) hasTab(t *docTab) bool { return slices.Contains(w.tabs, t) }
+
+func (w *Workbench) activeTab() *docTab { return w.tab(w.active) }
+
+func (w *Workbench) tabFor(path string) *docTab {
+	if t := w.tabForInGroup(path, w.activeGroup); t != nil {
+		return t
+	}
+	for _, t := range w.tabs {
+		if t.path == path {
+			return t
+		}
+	}
+	return nil
+}
+
+func (w *Workbench) tabForPath(path string) *docTab {
+	if path == "" {
+		return nil
+	}
+	if t := w.tabForPathInGroup(path, w.activeGroup); t != nil {
+		return t
+	}
+	for _, t := range w.tabs {
+		if t.path != "" && fsutil.EqualPath(t.path, path) {
+			return t
+		}
+	}
+	return nil
+}
+
+func (w *Workbench) tabIDs() []int {
+	ids := make([]int, len(w.tabs))
+	for i, t := range w.tabs {
+		ids[i] = t.id
+	}
+	return ids
+}
+
+func (w *Workbench) dirtyTabs() []*docTab {
+	var dirty []*docTab
+	seenBuf := make(map[*editor.Buffer]bool)
+	for _, t := range w.tabs {
+		if !t.dirty() {
+			continue
+		}
+		if t.st != nil && t.st.Buffer != nil {
+			if seenBuf[t.st.Buffer] {
+				continue
+			}
+			seenBuf[t.st.Buffer] = true
+		}
+		dirty = append(dirty, t)
+	}
+	return dirty
+}
+
+// place is where the editor is: the active tab's file and caret.
+func (w *Workbench) place() navEntry {
+	t := w.activeTab()
+	if t == nil {
+		return navEntry{}
+	}
+	if t.kind == kindDiff {
+		return navEntry{}
+	}
+	e := navEntry{Path: t.path, access: t.access}
+	if t.st != nil {
+		pos := t.st.CursorPos()
+		e.Line, e.Col = pos.Line, pos.Col
+	}
+	return e
+}
+
+// openFile shows path in a tab of the active editor group: the tab showing it
+// already in that group, else the group's preview tab in its place, or a new
+// tab after the active one.
+func (w *Workbench) openFile(path string, preview bool) *docTab {
+	return w.openFileInGroup(path, preview, w.activeGroup)
+}
+
+// openExternalFile is reserved for paths chosen in a native file picker
+// and files belonging to the application's own configuration.
+func (w *Workbench) openExternalFile(path string, preview bool) *docTab {
+	if w.ws == nil || w.scopedTab(path, -1, standaloneDocument) != nil {
+		return w.openStandaloneFile(path, preview)
+	}
+	return w.openDocument(path, preview, w.activeGroup, externalDocument)
+}
+
+func (t *docTab) documentFile() document.File {
+	return document.File{Path: t.path, Workspace: t.scope}
+}
+
+func (w *Workbench) scopedTab(path string, group int, access documentAccess) *docTab {
+	if path == "" {
+		return nil
+	}
+	for _, t := range w.tabs {
+		if (group < 0 || t.group == group) && t.path == path && t.access == access {
+			return t
+		}
+	}
+	return nil
+}
+
+// openFileInGroup opens path in editor group gi, reusing an existing tab in gi
+// or sharing *editor.Buffer with a peer tab open in the other group.
+func (w *Workbench) openFileInGroup(path string, preview bool, gi int) *docTab {
+	return w.openDocument(path, preview, gi, workspaceDocument)
+}
+
+func (w *Workbench) openDocument(path string, preview bool, gi int, access documentAccess) *docTab {
+	scope := w.ws
+	if access != workspaceDocument {
+		scope = nil
+	} else if scope == nil {
+		return nil
+	}
+	if gi < 0 || gi > 1 {
+		gi = 0
+	}
+	if gi == 1 && !w.splitOpen {
+		w.splitOpen = true
+	}
+	w.bottomMax = false
+	if t := w.scopedTab(path, gi, access); t != nil {
+		if !preview {
+			t.preview = false
+		}
+		w.activate(t.id, true)
+		return t
+	}
+	w.nav.Visit(w.place())
+	peer := w.scopedTab(path, 1-gi, access)
+	sharePeer := canSharePeer(peer)
+	if preview {
+		for _, t := range w.tabs {
+			if t.group == gi && t.preview && !t.needsClosePrompt() && w.savingTab(t) == nil && !w.tree.changingPath(t.path) {
+				releaseMedia(t)
+				if w.hasSurvivingPeer(t, map[int]bool{t.id: true}) {
+					w.cancelTabRequests(t)
+					t.lspOpen = false
+				} else {
+					w.lspCloseTab(t)
+				}
+				*t = docTab{id: t.id, group: gi, path: path, scope: scope, access: access, preview: true}
+				w.activeGroup = gi
+				w.groupActive[gi] = t.id
+				w.active = t.id
+				if sharePeer {
+					w.populatePeerTab(t, peer)
+				} else {
+					w.load(t, false)
+				}
+				return t
+			}
+		}
+	}
+	t := &docTab{id: w.nextID, group: gi, path: path, scope: scope, access: access, preview: preview}
+	w.nextID++
+	at := w.insertIndexForGroup(gi)
+	w.tabs = slices.Insert(w.tabs, at, t)
+	w.activeGroup = gi
+	w.groupActive[gi] = t.id
+	w.active = t.id
+	if sharePeer {
+		w.populatePeerTab(t, peer)
+	} else {
+		w.load(t, false)
+	}
+	return t
+}
+
+// activate makes tab id the active one (and activates its editor group);
+// record notes the place left in the history.
+func (w *Workbench) activate(id int, record bool) {
+	w.bottomMax = false
+	t := w.tab(id)
+	if t == nil {
+		return
+	}
+	if t.group != 0 && t.group != 1 {
+		t.group = 0
+	}
+	if t.group == 1 && !w.splitOpen {
+		t.group = 0
+	}
+	if id == w.active && w.activeGroup == t.group && w.groupActive[t.group] == id {
+		return
+	}
+	if record && id != w.active {
+		w.nav.Visit(w.place())
+	}
+	w.activeGroup = t.group
+	w.groupActive[t.group] = id
+	w.active = id
+}
+
+// goBack and goForward go to the places of the history.
+func (w *Workbench) goBack() {
+	if e, ok := w.nav.Back(w.place()); ok {
+		w.goPlace(e)
+	}
+}
+
+func (w *Workbench) goForward() {
+	if e, ok := w.nav.Forward(w.place()); ok {
+		w.goPlace(e)
+	}
+}
+
+// goPlace shows a place of the history, opening its file again when its
+// tab closed.
+func (w *Workbench) goPlace(e navEntry) {
+	if e.Path == settingsPagePath {
+		w.openSettingsPage()
+		return
+	}
+	pos := editor.Pos{Line: e.Line, Col: e.Col}
+	t := w.scopedTab(e.Path, -1, e.access)
+	if t == nil {
+		scope := w.ws
+		if e.access != workspaceDocument {
+			scope = nil
+		} else if scope == nil {
+			return
+		}
+		gi := w.activeGroup
+		if gi == 1 && !w.splitOpen {
+			gi = 0
+		}
+		t = &docTab{id: w.nextID, group: gi, path: e.Path, scope: scope, access: e.access, goTo: &pos}
+		w.nextID++
+		w.tabs = append(w.tabs, t)
+		w.activeGroup = gi
+		w.groupActive[gi] = t.id
+		w.active = t.id
+		w.load(t, false)
+		return
+	}
+	w.activate(t.id, false)
+	if t.st != nil {
+		t.st.GoTo(pos)
+	} else {
+		t.goTo = &pos
+	}
+}
+
+// closeTabs closes the tabs of ids, asking first about their unsaved
+// changes.
+func (w *Workbench) closeTabs(ids []int) { w.askClose(ids, nil) }
+
+func (w *Workbench) closeActive() {
+	if id := w.activeTabIDIn(w.activeGroup); id != 0 {
+		w.closeTabs([]int{id})
+	}
+}
+
+// dropTabs closes the tabs of ids, unsaved changes and all; each group picks
+// the neighbor of its closed active tab, and empty groups auto-collapse.
+func (w *Workbench) dropTabs(ids []int) {
+	if len(ids) == 0 {
+		return
+	}
+	closing := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		closing[id] = true
+	}
+	prevActive := [2]int{w.activeTabIDIn(0), w.activeTabIDIn(1)}
+	prevIdx := [2]int{-1, -1}
+	for gi := range 2 {
+		if prevActive[gi] != 0 {
+			for i, t := range w.groupTabs(gi) {
+				if t.id == prevActive[gi] {
+					prevIdx[gi] = i
+					break
+				}
+			}
+		}
+	}
+	for _, t := range w.tabs {
+		if !closing[t.id] {
+			continue
+		}
+		releaseMedia(t)
+		if w.hasSurvivingPeer(t, closing) {
+			w.cancelTabRequests(t)
+			t.lspOpen = false
+		} else {
+			w.lspCloseTab(t)
+		}
+	}
+	w.tabs = slices.DeleteFunc(w.tabs, func(t *docTab) bool { return closing[t.id] })
+	for gi := range 2 {
+		if prevActive[gi] != 0 && w.tab(prevActive[gi]) != nil && w.tab(prevActive[gi]).group == gi {
+			w.groupActive[gi] = prevActive[gi]
+			continue
+		}
+		gt := w.groupTabs(gi)
+		if len(gt) > 0 {
+			w.groupActive[gi] = gt[min(max(prevIdx[gi], 0), len(gt)-1)].id
+		} else {
+			w.groupActive[gi] = 0
+		}
+	}
+	w.reconcileGroups()
+}
+
+// clampTabScrollX clamps x within the horizontal scroll range [0, maxX].
+func clampTabScrollX(x, maxX float32) float32 {
+	if maxX <= 0 {
+		return 0
+	}
+	return min(max(x, 0), maxX)
+}
+
+// tabBarFor draws the editor group's scrollable tabs and actions.
+func (w *Workbench) tabBarFor(c *ui.Context, p *theme.Palette, gi int) {
+	gs := strconv.Itoa(gi)
+	gu := &w.tabGroup[gi]
+	gt := w.groupTabs(gi)
+	activeID := w.activeTabIDIn(gi)
+	if activeID != gu.tabLastActive {
+		gu.tabLastActive = activeID
+		if activeID != 0 {
+			gu.tabRevealID = activeID
+		}
+	}
+	bar := ui.Row(c).Shrink(0).Height(theme.TabBarHeight).Background(p.Elev)
+	if len(gt) == 0 {
+		bar.Background(p.Base)
+	}
+	bar.Children(func() {
+		tabsScroll := ui.ScrollHorizontal(c.Key("tabs-scroll-" + gs)).TrackScroll(&gu.tabScroll).
+			Scrollbars(false).Grow(1).MinWidth(0).Height(theme.TabBarHeight).
+			AlignItems(ui.Center).Role(ui.RoleTabList)
+		if tabsScroll.DoubleClicked() {
+			w.newUntitled(gi)
+		}
+		tabsScroll.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputScroll && ev.DX == 0 && ev.DY != 0 && gu.tabScroll.MaxX > 0 {
+				gu.tabScroll.X = clampTabScrollX(gu.tabScroll.X+ev.DY, gu.tabScroll.MaxX)
+				return true
+			}
+			return false
+		})
+		tabsScroll.Children(func() {
+			for _, t := range gt {
+				w.tabButton(c.Key("tab-"+strconv.Itoa(t.id)), p, t, gi, activeID)
+			}
+		})
+		if len(gt) == 0 {
+			return
+		}
+		ui.Row(c).Height(theme.TabHeight).Shrink(0).Padding(0, theme.Space4, 0, 0).Gap(theme.Space4).Children(func() {
+			if tab := w.activeTabIn(gi); isMarkdownTab(tab) {
+				IconButton{Icon: icons.SplitEditor, Label: locales.ActionMarkdownSplit(), On: tab.mdMode == mdModeSplit}.
+					Build(c.Key("md-split-" + gs)).OnClick(func() {
+					w.setActiveGroup(gi)
+					w.toggleMarkdownSplit(tab)
+				})
+				icon, label := icons.Preview, locales.ActionMarkdownPreview()
+				if tab.mdMode == mdModePreview {
+					icon, label = icons.Code, locales.ActionMarkdownEdit()
+				}
+				IconButton{Icon: icon, Label: label}.Build(c.Key("md-preview-" + gs)).
+					OnClick(func() {
+						w.setActiveGroup(gi)
+						w.toggleMarkdownPreview(tab)
+					})
+			}
+			if gu.tabScroll.MaxX > 1 {
+				overflowBtn := IconButton{
+					Icon:  icons.ChevronDown,
+					Label: locales.ActionOpenTabs(),
+					Badge: strconv.Itoa(len(gt)),
+				}.Build(c.Key("tabs-overflow-" + gs))
+				w.popupMenu(c, p, overflowBtn, popupMenuOptions{
+					ID:        "tabs-overflow-" + gs,
+					At:        ui.AnchorBottomEnd,
+					Self:      ui.AnchorTopEnd,
+					MarginTop: theme.Space4,
+					MinWidth:  theme.TabOverflowMenuWidth,
+					MaxWidth:  theme.MenuMaxWidth,
+					MaxHeight: theme.TabOverflowMaxHeight,
+					OnClose:   func() { gu.tabOverflowSearch = "" },
+				}, func() []menuEntry { return w.tabOverflowMenuEntriesFor(gi) })
+			}
+			splitBtn := IconButton{
+				Icon:     icons.SplitEditor,
+				Label:    locales.ActionSplitEditor(),
+				Keys:     w.shortcut("editor.split"),
+				Disabled: activeID == 0,
+			}.Build(c.Key("split-editor-" + gs))
+			splitBtn.OnClick(func() {
+				if id := w.activeTabIDIn(gi); id != 0 {
+					w.setActiveGroup(gi)
+					w.splitTab(id)
+				}
+			})
+			moreBtn := IconButton{Icon: icons.More, Label: locales.ActionMore()}.Build(c.Key("editor-more-" + gs))
+			w.popupMenu(c, p, moreBtn, popupMenuOptions{
+				ID:        "tabs-more-" + gs,
+				At:        ui.AnchorBottomEnd,
+				Self:      ui.AnchorTopEnd,
+				MarginTop: theme.Space4,
+			}, func() []menuEntry { return w.tabsMenuEntriesFor(gi) })
+		})
+	})
+	gu.tabRevealID = 0
+}
+
+// tabOverflowMenuEntries builds the searchable dropdown menu for the active
+// editor group.
+func (w *Workbench) tabOverflowMenuEntries() []menuEntry {
+	gi := w.activeGroup
+	entries := w.tabOverflowMenuEntriesFor(gi)
+	if len(entries) > 0 && entries[0].Search != nil {
+		entries[0].Search = &w.tabOverflowSearch
+	}
+	for i := 1; i < len(entries); i++ {
+		orig := entries[i].Do
+		entries[i].Do = func() {
+			orig()
+			w.tabRevealID = w.tabGroup[gi].tabRevealID
+		}
+	}
+	return entries
+}
+
+// tabOverflowMenuEntriesFor builds the searchable dropdown menu listing all
+// open tabs in editor group gi.
+func (w *Workbench) tabOverflowMenuEntriesFor(gi int) []menuEntry {
+	gu := &w.tabGroup[gi]
+	gt := w.groupTabs(gi)
+	activeID := w.activeTabIDIn(gi)
+	entries := make([]menuEntry, 0, len(gt)+1)
+	entries = append(entries, menuEntry{
+		Search: &gu.tabOverflowSearch,
+		Label:  locales.TabsSearchPlaceholder(),
+	})
+	for _, t := range gt {
+		id := t.id
+		name := t.name()
+		entry := menuEntry{
+			Label:   name,
+			Checked: id == activeID,
+			Do: func() {
+				w.activate(id, true)
+				gu.tabRevealID = id
+			},
+		}
+		switch t.kind {
+		case kindSettings:
+			entry.Icon = icons.Settings
+		case kindDiff:
+			entry.Icon = icons.Diff
+		default:
+			entry.Image = fileicons.Lookup(t.path, false, false)
+		}
+		if file := t.file(); file != "" {
+			if dir := path.Dir(w.relPath(file)); dir != "." && dir != "/" {
+				entry.InlineNote = dir
+			}
+		}
+		if t.dirty() {
+			entry.Note = locales.TabUnsaved()
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+// tabsMenuEntries builds the menu of the active group's tab bar More button.
+func (w *Workbench) tabsMenuEntries() []menuEntry {
+	return w.tabsMenuEntriesFor(w.activeGroup)
+}
+
+// tabsMenuEntriesFor builds the menu of editor group gi's tab bar More button.
+func (w *Workbench) tabsMenuEntriesFor(gi int) []menuEntry {
+	gt := w.groupTabs(gi)
+	activeID := w.activeTabIDIn(gi)
+	otherIDs := tabCloseOtherIDs(gt, activeID)
+	savedIDs := tabCloseSavedIDs(gt)
+	entries := []menuEntry{
+		{
+			Icon:     icons.SplitEditor,
+			Label:    splitLabelSplitRight(),
+			Shortcut: w.shortcut("editor.split").Text,
+			Disabled: activeID == 0,
+			Do: func() {
+				if id := w.activeTabIDIn(gi); id != 0 {
+					w.setActiveGroup(gi)
+					w.splitTab(id)
+				}
+			},
+		},
+		{Sep: true},
+		{
+			Icon:     icons.Close,
+			Label:    locales.ActionCloseTab(),
+			Shortcut: w.shortcut("tab.close").Text,
+			Disabled: activeID == 0,
+			Do: func() {
+				if id := w.activeTabIDIn(gi); id != 0 {
+					w.closeTabs([]int{id})
+				}
+			},
+		},
+		{
+			Icon:     icons.Clear,
+			Label:    locales.ActionCloseOtherTabs(),
+			Disabled: len(otherIDs) == 0,
+			Do:       func() { w.closeTabs(otherIDs) },
+		},
+		{
+			Icon:     icons.Check,
+			Label:    locales.ActionCloseSavedTabs(),
+			Disabled: len(savedIDs) == 0,
+			Do:       func() { w.closeTabs(savedIDs) },
+		},
+		{
+			Icon:     icons.Clear,
+			Label:    locales.ActionCloseAllTabs(),
+			Disabled: len(gt) == 0,
+			Do:       func() { w.closeTabs(w.groupTabIDs(gi)) },
+		},
+	}
+	if w.splitOpen {
+		entries = append(entries,
+			menuEntry{Sep: true},
+			menuEntry{
+				Icon:  icons.Close,
+				Label: splitLabelCloseGroup(),
+				Do:    func() { w.closeGroup(gi) },
+			},
+		)
+	}
+	if t := w.activeTabIn(gi); t != nil {
+		if t.untitled != 0 {
+			entries = append(entries, menuEntry{Sep: true}, menuEntry{
+				Icon: icons.Save, Label: locales.ActionSave(), Shortcut: w.shortcut("file.save").Text,
+				Do: func() { w.save(t) },
+			})
+		}
+		if t.st != nil && t.mdMode != mdModePreview {
+			entries = append(entries, menuEntry{Sep: true},
+				menuEntry{Icon: icons.Search, Label: locales.ActionFind(), Shortcut: w.shortcut("editor.find").Text,
+					Do: func() {
+						w.activate(t.id, false)
+						t.st.Run(editor.Find)
+					}},
+				menuEntry{Icon: icons.WordWrap, Label: locales.ActionWordWrap(), Checked: w.wrap,
+					Do: func() {
+						w.setActiveGroup(gi)
+						w.wrap = !w.wrap
+					}},
+			)
+		}
+		if t.file() != "" {
+			entries = append(entries, menuEntry{Sep: true})
+			entries = append(entries, w.fileMenuEntries(t)...)
+		}
+	}
+	return entries
+}
+
+// tabCloseOtherIDs returns the IDs of all tabs other than targetID.
+func tabCloseOtherIDs(tabs []*docTab, targetID int) []int {
+	if targetID == 0 || len(tabs) < 2 {
+		return nil
+	}
+	var ids []int
+	for _, t := range tabs {
+		if t.id != targetID {
+			ids = append(ids, t.id)
+		}
+	}
+	return ids
+}
+
+// tabCloseRightIDs returns the IDs of all tabs to the right of targetID.
+func tabCloseRightIDs(tabs []*docTab, targetID int) []int {
+	found := false
+	var ids []int
+	for _, t := range tabs {
+		if found {
+			ids = append(ids, t.id)
+			continue
+		}
+		if t.id == targetID {
+			found = true
+		}
+	}
+	return ids
+}
+
+// tabCloseSavedIDs returns tabs whose contents do not need close confirmation.
+func tabCloseSavedIDs(tabs []*docTab) []int {
+	var ids []int
+	for _, t := range tabs {
+		if !t.needsClosePrompt() {
+			ids = append(ids, t.id)
+		}
+	}
+	return ids
+}
+
+// tabContextMenuEntries builds the right-click context menu for tab id.
+func (w *Workbench) tabContextMenuEntries(id int) []menuEntry {
+	t := w.tab(id)
+	if t == nil {
+		return nil
+	}
+	gi := t.group
+	gt := w.groupTabs(gi)
+	otherIDs := tabCloseOtherIDs(gt, id)
+	rightIDs := tabCloseRightIDs(gt, id)
+	savedIDs := tabCloseSavedIDs(gt)
+	var entries []menuEntry
+	if isMarkdownTab(t) {
+		entries = append(entries,
+			menuEntry{
+				Icon:    icons.Preview,
+				Label:   locales.ActionMarkdownPreview(),
+				Checked: t.mdMode == mdModePreview,
+				Do: func() {
+					if tab := w.tab(id); tab != nil {
+						w.activate(id, true)
+						w.setMarkdownMode(tab, mdModePreview)
+					}
+				},
+			},
+			menuEntry{
+				Icon:    icons.SplitEditor,
+				Label:   locales.ActionMarkdownSplit(),
+				Checked: t.mdMode == mdModeSplit,
+				Do: func() {
+					if tab := w.tab(id); tab != nil {
+						w.activate(id, true)
+						w.setMarkdownMode(tab, mdModeSplit)
+					}
+				},
+			},
+			menuEntry{
+				Icon:    icons.Code,
+				Label:   locales.ActionMarkdownEdit(),
+				Checked: t.mdMode == mdModeEdit,
+				Do: func() {
+					if tab := w.tab(id); tab != nil {
+						w.activate(id, true)
+						w.setMarkdownMode(tab, mdModeEdit)
+					}
+				},
+			},
+			menuEntry{Sep: true},
+		)
+	}
+	entries = append(entries,
+		menuEntry{
+			Icon:     icons.Close,
+			Label:    locales.ActionCloseTab(),
+			Shortcut: w.shortcut("tab.close").Text,
+			Do:       func() { w.closeTabs([]int{id}) },
+		},
+		menuEntry{
+			Icon:     icons.Clear,
+			Label:    locales.ActionCloseOtherTabs(),
+			Disabled: len(otherIDs) == 0,
+			Do:       func() { w.closeTabs(otherIDs) },
+		},
+		menuEntry{
+			Icon:     icons.ArrowRight,
+			Label:    locales.ActionCloseTabsToRight(),
+			Disabled: len(rightIDs) == 0,
+			Do:       func() { w.closeTabs(rightIDs) },
+		},
+		menuEntry{
+			Icon:     icons.Check,
+			Label:    locales.ActionCloseSavedTabs(),
+			Disabled: len(savedIDs) == 0,
+			Do:       func() { w.closeTabs(savedIDs) },
+		},
+		menuEntry{
+			Icon:     icons.Clear,
+			Label:    locales.ActionCloseAllTabs(),
+			Disabled: len(gt) == 0,
+			Do:       func() { w.closeTabs(w.groupTabIDs(gi)) },
+		},
+	)
+	if w.splitOpen {
+		entries = append(entries, menuEntry{
+			Icon:  icons.Close,
+			Label: splitLabelCloseGroup(),
+			Do:    func() { w.closeGroup(gi) },
+		})
+	}
+	moveIcon := icons.ArrowRight
+	if gi == 1 {
+		moveIcon = icons.ArrowLeft
+	}
+	entries = append(entries,
+		menuEntry{Sep: true},
+		menuEntry{
+			Icon:     icons.SplitEditor,
+			Label:    splitLabelSplitRight(),
+			Shortcut: w.shortcut("editor.split").Text,
+			Do:       func() { w.splitTab(id) },
+		},
+		menuEntry{
+			Icon:     moveIcon,
+			Label:    splitLabelMoveOtherGroup(),
+			Disabled: !w.splitOpen && len(gt) <= 1,
+			Do:       func() { w.moveTabToOtherGroup(id) },
+		},
+		menuEntry{
+			Icon:     icons.Pin,
+			Label:    locales.ActionKeepOpen(),
+			Disabled: !t.preview,
+			Do: func() {
+				if tab := w.tab(id); tab != nil {
+					tab.preview = false
+				}
+			},
+		},
+	)
+	if file := t.file(); file != "" {
+		inWorkspace := w.ws != nil && inside(file, w.ws.Root())
+		entries = append(entries,
+			menuEntry{Sep: true},
+			menuEntry{
+				Icon:  icons.Copy,
+				Label: locales.ActionCopyPath(),
+				Do:    func() { w.services.WriteClipboard(file) },
+			},
+			menuEntry{
+				Icon:  icons.Copy,
+				Label: locales.ActionCopyRelativePath(),
+				Do:    func() { w.services.WriteClipboard(w.relPath(file)) },
+			},
+			menuEntry{
+				Icon:  icons.FolderOpen,
+				Label: w.revealLabel(),
+				Do:    func() { mygo.Shell.ShowItemInFolder(file) },
+			},
+			menuEntry{
+				Icon:     icons.Focus,
+				Label:    locales.ActionRevealInFiles(),
+				Disabled: !inWorkspace,
+				Do:       func() { w.revealPath(file) },
+			},
+		)
+	}
+	return entries
+}
+
+// tabButton shows the file's icon and name, italic
+// while it previews, struck through once the file is deleted, and the
+// dot of unsaved changes, which turns into the close button under the
+// pointer.
+func (w *Workbench) tabButton(c *ui.Context, p *theme.Palette, t *docTab, gi, activeID int) {
+	on := t.id == activeID
+	gu := &w.tabGroup[gi]
+	name := t.name()
+	group := ui.Row(c).Height(theme.TabHeight).MinWidth(theme.TabMinWidth).Shrink(0).Role(ui.RoleGroup)
+	group.Children(func() { w.tabContents(c, p, t, group, gu, name, on) })
+}
+
+func (w *Workbench) tabContents(c *ui.Context, p *theme.Palette, t *docTab, group ui.Element, gu *tabGroupUI, name string, on bool) {
+	b := ui.ButtonBase(c.Key("tab-select")).Height(theme.TabHeight).Grow(1).
+		Padding(0, theme.Space8, 0, theme.Space10).Gap(theme.Space6).Radius(theme.RadiusM, theme.RadiusM, 0, 0).
+		Role(ui.RoleTab).Label(name).Cursor(ui.CursorPointer).
+		Bind(&t.tabHandle)
+	b.OnShortcut(0, ui.KeyLeft, func() { w.focusAdjacentTab(c, t, -1) })
+	b.OnShortcut(0, ui.KeyRight, func() { w.focusAdjacentTab(c, t, 1) })
+	if gu.tabRevealID != 0 && gu.tabRevealID == t.id {
+		b.ScrollIntoView()
+		gu.tabRevealID = 0
+	}
+	switch t.kind {
+	case kindSettings:
+		b.Tooltip(name)
+	case kindDiff:
+		b.Tooltip(w.relPath(t.diff.file))
+	default:
+		b.Tooltip(w.relPath(t.path))
+	}
+	b.Selected(on).Background(ui.Transparent)
+	switch {
+	case t.deleted && t.dirty():
+		b.Description(locales.TabUnsavedDeleted())
+	case t.deleted:
+		b.Description(locales.BannerDeletedOnDisk())
+	case t.dirty():
+		b.Description(locales.TabUnsaved())
+	}
+	hovered := group.Hovered() || b.Hovered()
+	dirty := t.dirty()
+	showClose := hovered || group.FocusWithin() || (on && !dirty)
+	if on {
+		b.Background(p.Base)
+	} else if hovered {
+		b.Background(p.Hover)
+	}
+	iconColor := p.Text2
+	if on {
+		iconColor = p.AccentText
+	}
+	b.Children(func() {
+		switch t.kind {
+		case kindSettings:
+			ui.Icon(c, icons.Settings).FontSize(theme.TabIconSize).TextColor(iconColor).Shrink(0)
+		case kindDiff:
+			ui.Icon(c, icons.Diff).FontSize(theme.TabIconSize).TextColor(iconColor).Shrink(0)
+		default:
+			ui.Image(c, fileicons.Lookup(t.path, false, false)).Size(theme.TabIconSize, theme.TabIconSize).Shrink(0)
+		}
+		title := ui.Text(c, name).FontSize(theme.FontBody).TextColor(p.Text2).SingleLine().
+			MaxWidth(theme.TabTitleMax)
+		if on {
+			title.TextColor(p.TabText)
+		}
+		if t.preview {
+			title.Italic()
+		}
+		if t.deleted {
+			title.Strikethrough()
+		}
+		slot := ui.Row(c).Size(theme.TabCloseSize, theme.TabCloseSize).Shrink(0).Center().PassThrough()
+		if dirty && !showClose {
+			slot.Children(func() {
+				ui.Box(c).Size(theme.DotSize, theme.DotSize).Radius(theme.RadiusFull).Background(p.TabText)
+			})
+		}
+	})
+	if on {
+		line := p.TabIndicator
+		if w.splitOpen && t.group != w.activeGroup {
+			line = p.Line
+		}
+		ui.Box(c).Absolute().Left(theme.Space4).Right(0).Bottom(0).Height(theme.Hairline).Background(line).PassThrough()
+	}
+	if showClose {
+		IconButton{Icon: icons.Close, Label: locales.ActionCloseTab(), Keys: w.shortcut("tab.close"), Size: Compact, Tint: p.TabText}.
+			Build(c.Key("close-" + strconv.Itoa(t.id))).Absolute().Right(theme.Space8).
+			Top(theme.TabCloseOffset).OnClick(func() { w.closeTabs([]int{t.id}) })
+	}
+	tabID := t.id
+	w.contextMenu(b, func() []menuEntry { return w.tabContextMenuEntries(tabID) })
+	if btn, ok := b.PressedButton(); ok && btn == 2 {
+		w.closeTabs([]int{t.id})
+		return
+	}
+	if b.DoubleClicked() {
+		t.preview = false
+	}
+	if b.Clicked() {
+		w.activate(t.id, true)
+	}
+}
+
+func (w *Workbench) focusAdjacentTab(c *ui.Context, current *docTab, step int) {
+	tabs := w.groupTabs(current.group)
+	if i := slices.Index(tabs, current); i >= 0 {
+		next := tabs[(i+step+len(tabs))%len(tabs)]
+		next.tabHandle.Focus(c)
+		w.tabGroup[current.group].tabRevealID = next.id
+	}
+}
+
+// withKeys is a tooltip naming a control and the keys of its action.
+func (w *Workbench) withKeys(label, action string) string {
+	if s := w.shortcut(action); !s.IsZero() {
+		return locales.TooltipWithShortcut(label, s.Text)
+	}
+	return label
+}

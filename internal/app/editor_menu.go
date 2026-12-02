@@ -1,0 +1,236 @@
+package app
+
+import (
+	"github.com/BeyondXinXin/Hush/internal/mygo"
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui/editor"
+
+	"github.com/BeyondXinXin/Hush/internal/icons"
+	"github.com/BeyondXinXin/Hush/locales"
+)
+
+// editorContextMenuEntries builds Hush's custom-drawn context menu for
+// t's code editor, matching MyGo's built-in editor commands plus workbench
+// split and file actions.
+func (w *Workbench) editorContextMenuEntries(t *docTab) []menuEntry {
+	if t == nil || t.st == nil {
+		return nil
+	}
+	st := t.st
+	ro := st.ReadOnly
+	hasSel := editorHasNonEmptySelection(st)
+
+	runCmd := func(cmd editor.Command) func() {
+		return func() { st.Run(cmd) }
+	}
+
+	var entries []menuEntry
+	if st.OnDefinition != nil {
+		entries = append(entries,
+			menuEntry{
+				Icon:     icons.CodeFile,
+				Label:    locales.ActionEditorDefinition(),
+				Shortcut: w.shortcut("editor.definition").Text,
+				Do:       runCmd(editor.GoToDefinition),
+			},
+			menuEntry{Sep: true},
+		)
+	}
+
+	entries = append(entries,
+		menuEntry{
+			Icon:     icons.Edit,
+			Label:    editorMenuCut(),
+			Shortcut: w.shortcut("editor.cut").Text,
+			Disabled: ro,
+			Do:       runCmd(editor.Cut),
+		},
+		menuEntry{
+			Icon:     icons.Copy,
+			Label:    editorMenuCopy(),
+			Shortcut: w.shortcut("editor.copy").Text,
+			Do:       runCmd(editor.Copy),
+		},
+		menuEntry{
+			Icon:     icons.OpenFile,
+			Label:    editorMenuPaste(),
+			Shortcut: w.shortcut("editor.paste").Text,
+			Disabled: ro,
+			Do:       runCmd(editor.Paste),
+		},
+		menuEntry{Sep: true},
+		menuEntry{
+			Icon:     icons.ReplaceAll,
+			Label:    editorMenuSelectAll(),
+			Shortcut: w.shortcut("editor.selectAll").Text,
+			Do:       runCmd(editor.SelectAll),
+		},
+	)
+
+	if !ro {
+		entries = append(entries, menuEntry{
+			Icon:     icons.Code,
+			Label:    editorMenuToggleComment(),
+			Shortcut: w.shortcut("editor.toggleComment").Text,
+			Do:       runCmd(editor.ToggleComment),
+		})
+	}
+
+	entries = append(entries, menuEntry{
+		Icon:  icons.KindText,
+		Label: editorMenuSelection(),
+		Sub: []menuEntry{
+			{
+				Label:    editorMenuSelectNextOccurrence(),
+				Shortcut: w.shortcut("editor.selectNext").Text,
+				Do:       runCmd(editor.SelectNext),
+			},
+			{
+				Label:    editorMenuSelectAllOccurrences(),
+				Shortcut: w.shortcut("editor.selectAllMatches").Text,
+				Do:       runCmd(editor.SelectAllMatches),
+			},
+			{
+				Label:    editorMenuExpandSelection(),
+				Shortcut: w.shortcut("editor.selectLarger").Text,
+				Do:       runCmd(editor.SelectLarger),
+			},
+			{
+				Label:    editorMenuSplitIntoLines(),
+				Disabled: !hasSel,
+				Do:       runCmd(editor.SplitSelectionIntoLines),
+			},
+		},
+	})
+
+	if !ro {
+		entries = append(entries, menuEntry{
+			Icon:  icons.FontFamily,
+			Label: editorMenuTransform(),
+			Sub: []menuEntry{
+				{Label: editorMenuUppercase(), Do: runCmd(editor.Uppercase)},
+				{Label: editorMenuLowercase(), Do: runCmd(editor.Lowercase)},
+				{Label: editorMenuTitleCase(), Do: runCmd(editor.TitleCase)},
+				{Label: editorMenuSnakeCase(), Do: runCmd(editor.SnakeCase)},
+				{Label: editorMenuKebabCase(), Do: runCmd(editor.KebabCase)},
+				{Label: editorMenuCamelCase(), Do: runCmd(editor.CamelCase)},
+				{Label: editorMenuPascalCase(), Do: runCmd(editor.PascalCase)},
+				{Sep: true},
+				{Label: editorMenuSortLines(), Do: runCmd(editor.SortLines)},
+				{Label: editorMenuReverseLines(), Do: runCmd(editor.ReverseLines)},
+				{Label: editorMenuUniqueLines(), Do: runCmd(editor.UniqueLines)},
+				{Label: editorMenuJoinLines(), Shortcut: w.shortcut("editor.joinLines").Text, Do: runCmd(editor.JoinLines)},
+				{Label: editorMenuTrimTrailingWhitespace(), Do: runCmd(editor.TrimTrailingWhitespace)},
+			},
+		})
+	}
+
+	if !st.NoFolding {
+		entries = append(entries, menuEntry{
+			Icon:  icons.CollapseAll,
+			Label: editorMenuFolding(),
+			Sub: []menuEntry{
+				{Label: editorMenuFold(), Shortcut: w.shortcut("editor.fold").Text, Do: runCmd(editor.Fold)},
+				{Label: editorMenuUnfold(), Shortcut: w.shortcut("editor.unfold").Text, Do: runCmd(editor.Unfold)},
+				{Label: editorMenuFoldAll(), Shortcut: w.shortcut("editor.foldAll").Text, Do: runCmd(editor.FoldAll)},
+				{Label: editorMenuUnfoldAll(), Shortcut: w.shortcut("editor.unfoldAll").Text, Do: runCmd(editor.UnfoldAll)},
+			},
+		})
+	}
+
+	tabID := t.id
+	tabGroup := t.group
+	canMove := w.splitOpen || len(w.groupTabs(tabGroup)) > 1
+	entries = append(entries,
+		menuEntry{Sep: true},
+		menuEntry{
+			Icon:     icons.SplitEditor,
+			Label:    editorMenuSplitRight(),
+			Shortcut: w.shortcut("editor.split").Text,
+			Do:       func() { w.splitTab(tabID) },
+		},
+		menuEntry{
+			Icon:     icons.ArrowRight,
+			Label:    splitLabelMoveOtherGroup(),
+			Shortcut: w.shortcut("editor.moveToOtherGroup").Text,
+			Disabled: !canMove,
+			Do:       func() { w.moveTabToOtherGroup(tabID) },
+		},
+	)
+	if w.splitOpen {
+		entries = append(entries, menuEntry{
+			Icon:  icons.Close,
+			Label: splitLabelCloseGroup(),
+			Do:    func() { w.closeGroup(tabGroup) },
+		})
+	}
+
+	if file := t.file(); file != "" {
+		inWorkspace := w.ws != nil && inside(file, w.ws.Root())
+		entries = append(entries,
+			menuEntry{Sep: true},
+			menuEntry{
+				Icon:     icons.Focus,
+				Label:    locales.ActionRevealInFiles(),
+				Disabled: !inWorkspace,
+				Do:       func() { w.revealPath(file) },
+			},
+			menuEntry{
+				Icon:  icons.FolderOpen,
+				Label: w.revealLabel(),
+				Do:    func() { mygo.Shell.ShowItemInFolder(file) },
+			},
+			menuEntry{
+				Icon:  icons.Copy,
+				Label: locales.ActionCopyPath(),
+				Do:    func() { w.services.WriteClipboard(file) },
+			},
+			menuEntry{
+				Icon:  icons.Copy,
+				Label: locales.ActionCopyRelativePath(),
+				Do:    func() { w.services.WriteClipboard(w.relPath(file)) },
+			},
+		)
+	}
+
+	return entries
+}
+
+func editorHasNonEmptySelection(st *editor.State) bool {
+	for _, s := range st.Selections() {
+		if s.Anchor != s.Head {
+			return true
+		}
+	}
+	return false
+}
+
+// Editor context menu localized label accessors.
+func editorMenuCut() string                    { return locales.EditorMenuCut() }
+func editorMenuCopy() string                   { return locales.EditorMenuCopy() }
+func editorMenuPaste() string                  { return locales.EditorMenuPaste() }
+func editorMenuSelectAll() string              { return locales.EditorMenuSelectAll() }
+func editorMenuToggleComment() string          { return locales.EditorMenuToggleComment() }
+func editorMenuSelection() string              { return locales.EditorMenuSelection() }
+func editorMenuSelectNextOccurrence() string   { return locales.EditorMenuSelectNextOccurrence() }
+func editorMenuSelectAllOccurrences() string   { return locales.EditorMenuSelectAllOccurrences() }
+func editorMenuExpandSelection() string        { return locales.EditorMenuExpandSelection() }
+func editorMenuSplitIntoLines() string         { return locales.EditorMenuSplitIntoLines() }
+func editorMenuTransform() string              { return locales.EditorMenuTransform() }
+func editorMenuUppercase() string              { return locales.EditorMenuUppercase() }
+func editorMenuLowercase() string              { return locales.EditorMenuLowercase() }
+func editorMenuTitleCase() string              { return locales.EditorMenuTitleCase() }
+func editorMenuSnakeCase() string              { return locales.EditorMenuSnakeCase() }
+func editorMenuKebabCase() string              { return locales.EditorMenuKebabCase() }
+func editorMenuCamelCase() string              { return locales.EditorMenuCamelCase() }
+func editorMenuPascalCase() string             { return locales.EditorMenuPascalCase() }
+func editorMenuSortLines() string              { return locales.EditorMenuSortLines() }
+func editorMenuReverseLines() string           { return locales.EditorMenuReverseLines() }
+func editorMenuUniqueLines() string            { return locales.EditorMenuUniqueLines() }
+func editorMenuJoinLines() string              { return locales.EditorMenuJoinLines() }
+func editorMenuTrimTrailingWhitespace() string { return locales.EditorMenuTrimTrailingWhitespace() }
+func editorMenuFolding() string                { return locales.EditorMenuFolding() }
+func editorMenuFold() string                   { return locales.EditorMenuFold() }
+func editorMenuUnfold() string                 { return locales.EditorMenuUnfold() }
+func editorMenuFoldAll() string                { return locales.EditorMenuFoldAll() }
+func editorMenuUnfoldAll() string              { return locales.EditorMenuUnfoldAll() }
+func editorMenuSplitRight() string             { return locales.ActionSplitRight() }

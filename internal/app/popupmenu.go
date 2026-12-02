@@ -1,0 +1,806 @@
+package app
+
+import (
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
+
+	"github.com/BeyondXinXin/Hush/internal/icons"
+	"github.com/BeyondXinXin/Hush/internal/theme"
+	"github.com/BeyondXinXin/Hush/locales"
+)
+
+// menuEntry describes one item, separator, section header, or search box
+// in a custom-drawn popup or context menu.
+type menuEntry struct {
+	Icon       *ui.SVG
+	Image      ui.ImageSource
+	Label      string
+	Shortcut   string
+	Note       string
+	InlineNote string
+	Tint       ui.Color
+	Disabled   bool
+	Checked    bool
+	Danger     bool
+	Sep        bool
+	Header     bool
+	Sub        []menuEntry
+	Search     *string
+	Do         func()
+}
+
+// popupMenuOptions configures placement and sizing of an anchored popup menu.
+type popupMenuOptions struct {
+	ID           string
+	At, Self     ui.Anchor
+	MarginTop    float32
+	MarginRight  float32
+	MarginBottom float32
+	MarginLeft   float32
+	MinWidth     float32
+	MaxWidth     float32
+	MaxHeight    float32
+	OnClose      func()
+}
+
+// popupMenuState holds the active custom-drawn popup or context menu of the
+// workbench. Only one menu is open at a time.
+type popupMenuState struct {
+	id              string
+	anchorSeen      bool
+	ctx             bool
+	x, y            float32
+	entries         []menuEntry
+	onClose         func()
+	subIdx          int
+	hi              int
+	subHi           int
+	inSub           bool
+	kbNav           bool
+	lastPtrHover    int
+	lastSubPtrHover int
+	listState       ui.ListState
+	searchLast      string
+	justOpened      bool
+	panelHandle     ui.Handle
+	searchHandle    ui.Handle
+}
+
+func (w *Workbench) openAnchoredMenu(id string, onClose func()) {
+	if w.menu.onClose != nil && (w.menu.id != id || w.menu.ctx) {
+		prev := w.menu.onClose
+		w.menu.onClose = nil
+		prev()
+	}
+	w.menu.id = id
+	w.menu.ctx = false
+	w.menu.entries = nil
+	w.menu.onClose = onClose
+	w.menu.subIdx = -1
+	w.menu.hi = -1
+	w.menu.subHi = -1
+	w.menu.inSub = false
+	w.menu.kbNav = false
+	w.menu.lastPtrHover = -1
+	w.menu.lastSubPtrHover = -1
+	w.menu.searchLast = ""
+	w.menu.justOpened = true
+	w.menu.listState.ScrollTo(0, ui.Start)
+}
+
+func (w *Workbench) openContextMenu(x, y float32, entries []menuEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	if w.menu.onClose != nil {
+		prev := w.menu.onClose
+		w.menu.onClose = nil
+		prev()
+	}
+	w.menu.id = ""
+	w.menu.ctx = true
+	w.menu.x, w.menu.y = x, y
+	w.menu.entries = entries
+	w.menu.onClose = nil
+	w.menu.subIdx = -1
+	w.menu.hi = -1
+	w.menu.subHi = -1
+	w.menu.inSub = false
+	w.menu.kbNav = false
+	w.menu.lastPtrHover = -1
+	w.menu.lastSubPtrHover = -1
+	w.menu.searchLast = ""
+	w.menu.justOpened = true
+	w.menu.listState.ScrollTo(0, ui.Start)
+}
+
+func (w *Workbench) closePopupMenu() {
+	onClose := w.menu.onClose
+	w.menu.id = ""
+	w.menu.ctx = false
+	w.menu.entries = nil
+	w.menu.onClose = nil
+	w.menu.subIdx = -1
+	w.menu.hi = -1
+	w.menu.subHi = -1
+	w.menu.inSub = false
+	w.menu.kbNav = false
+	w.menu.lastPtrHover = -1
+	w.menu.lastSubPtrHover = -1
+	w.menu.searchLast = ""
+	w.menu.justOpened = false
+	if onClose != nil {
+		onClose()
+	}
+}
+
+// popupMenu attaches an anchored custom-drawn menu to trigger. Clicking
+// trigger toggles the menu; while open, it renders in an overlay anchored to
+// trigger.
+func (w *Workbench) popupMenu(c *ui.Context, p *theme.Palette, trigger ui.Element, opts popupMenuOptions, build func() []menuEntry) {
+	open := !w.menu.ctx && w.menu.id == opts.ID && opts.ID != ""
+	trigger.Expanded(open)
+	if trigger.IsDisabled() {
+		if open {
+			w.closePopupMenu()
+		}
+		return
+	}
+	if trigger.Clicked() {
+		if open {
+			w.closePopupMenu()
+			return
+		}
+		w.openAnchoredMenu(opts.ID, opts.OnClose)
+		open = true
+	}
+	if !open {
+		return
+	}
+	w.menu.anchorSeen = true
+	entries := build()
+	if len(entries) == 0 {
+		w.closePopupMenu()
+		return
+	}
+	ui.Overlay(c, func() {
+		w.renderMenuOverlay(c, p, trigger, opts, entries)
+	})
+}
+
+// contextMenu attaches a custom-drawn context menu to el on right-click
+// (or Ctrl-click on macOS) and Shift+F10 / Menu key.
+func (w *Workbench) contextMenu(el ui.Element, build func() []menuEntry) {
+	w.contextMenuWith(el, nil, build)
+}
+
+// contextMenuWith attaches a custom-drawn context menu to el and optionally
+// invokes onLeftDown on primary pointer presses directly hitting el.
+// Committed bounds are read synchronously during the build pass so no
+// ui.Element or *ui.Context is retained by the input callback.
+func (w *Workbench) contextMenuWith(el ui.Element, onLeftDown func(), build func() []menuEntry) {
+	bounds := el.Bounds()
+	isDarwin := w.goos == "darwin"
+	el.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown {
+			if ev.Button == 1 || (isDarwin && ev.Button == 0 && ev.Mods&ui.Ctrl != 0) {
+				w.openContextMenu(bounds.X+ev.X, bounds.Y+ev.Y, build())
+				return true
+			}
+			if ev.Button == 0 && onLeftDown != nil {
+				onLeftDown()
+			}
+		}
+		if ev.Kind == ui.InputKeyDown && (ev.Key == ui.KeyContextMenu) {
+			w.openKeyboardContextMenu(bounds, build())
+			return true
+		}
+		return false
+	})
+	if el.Shortcut(0, ui.KeyContextMenu) {
+		w.openKeyboardContextMenu(bounds, build())
+	}
+}
+
+func (w *Workbench) openKeyboardContextMenu(bounds ui.Rect, entries []menuEntry) {
+	w.openContextMenu(bounds.X+min(bounds.W/2, theme.Space24), bounds.Y+bounds.H, entries)
+}
+
+// contextMenuView renders the active window-level context menu overlay, if any.
+func (w *Workbench) contextMenuView(c *ui.Context, p *theme.Palette) {
+	if !w.menu.ctx || len(w.menu.entries) == 0 {
+		return
+	}
+	opts := popupMenuOptions{
+		ID:        "context-menu",
+		At:        ui.AnchorTopStart,
+		Self:      ui.AnchorTopStart,
+		MaxHeight: theme.MenuMaxHeight,
+	}
+	ui.Overlay(c, func() {
+		anchor := ui.Box(c.Key("ctx-menu-anchor")).Absolute().Left(w.menu.x).Top(w.menu.y).
+			Size(0, 0).PassThrough()
+		w.renderMenuOverlay(c, p, anchor, opts, w.menu.entries)
+	})
+}
+
+func (w *Workbench) renderMenuOverlay(c *ui.Context, p *theme.Palette, anchor ui.Element, opts popupMenuOptions, raw []menuEntry) {
+	m := &w.menu
+	justOpened := m.justOpened
+	m.justOpened = false
+
+	searchPtr, searchPlaceholder, rest := extractMenuSearch(raw)
+	query := ""
+	if searchPtr != nil {
+		query = *searchPtr
+	}
+	items := filterMenuEntries(rest, query)
+	if searchPtr != nil && m.searchLast != query {
+		m.searchLast = query
+		m.hi = firstMenuHighlight(items)
+		m.kbNav = m.hi >= 0
+		m.subIdx, m.subHi, m.inSub = -1, -1, false
+		m.listState.ScrollTo(0, ui.Start)
+	}
+	if m.hi >= len(items) || (m.hi >= 0 && !menuEntrySelectable(items[m.hi])) {
+		m.hi = -1
+	}
+	if m.subIdx >= len(items) || (m.subIdx >= 0 && (len(items[m.subIdx].Sub) == 0 || items[m.subIdx].Disabled)) {
+		m.subIdx, m.subHi, m.inSub = -1, -1, false
+	}
+
+	at, self := opts.At, opts.Self
+	if at == 0 && self == 0 {
+		at, self = ui.AnchorBottomStart, ui.AnchorTopStart
+	}
+	minW := opts.MinWidth
+	if minW <= 0 {
+		minW = theme.MenuMinWidth
+	}
+	maxW := opts.MaxWidth
+	if maxW <= 0 {
+		maxW = max(theme.MenuMaxWidth, minW)
+	}
+
+	scrollable := opts.MaxHeight > 0
+	panel := ui.Column(c.Key("popup-menu-panel-"+opts.ID)).Bind(&m.panelHandle).
+		AttachTo(anchor, at, self).
+		Margin(opts.MarginTop, opts.MarginRight, opts.MarginBottom, opts.MarginLeft).
+		MinWidth(minW).MaxWidth(maxW).Gap(theme.Space2).AlignItems(ui.Stretch).
+		Background(p.Elev).Border(theme.Hairline, p.Line).Radius(theme.RadiusL).
+		Focusable().FocusRing(false).Role(ui.RoleMenu)
+	if scrollable {
+		panel.Padding(theme.Space4, 0, theme.Space4, theme.Space4)
+	} else {
+		panel.Padding(theme.Space4)
+	}
+	theme.ShadowPopover.On(panel, p)
+
+	var subAnchor ui.Element
+	var subEntries []menuEntry
+	var subTriggerIdx int
+	curPtrHover := -1
+	curSubPtrHover := -1
+	hasIcons := menuHasIcons(items)
+	useVirtualList := scrollable && !menuHasSubmenus(items)
+
+	panel.Children(func() {
+		if searchPtr != nil {
+			w.menuSearchBar(c, p, searchPtr, searchPlaceholder, items, useVirtualList, scrollable)
+			div := ui.Box(c).Height(theme.Hairline).Background(p.Line).Shrink(0)
+			if scrollable {
+				div.Margin(theme.Space2, theme.Space8, theme.Space2, theme.Space4)
+			} else {
+				div.Margin(theme.Space2, theme.Space4)
+			}
+		}
+		if len(items) == 0 {
+			empty := ui.Row(c).Height(theme.MenuRowHeight).Padding(0, theme.Space8)
+			if scrollable {
+				empty.Margin(0, theme.Space4, 0, 0)
+			}
+			empty.Children(func() {
+				ui.Text(c, locales.MenuNoMatch()).FontSize(theme.FontSmall).TextColor(p.Text3).SingleLine()
+			})
+			return
+		}
+		if useVirtualList {
+			ui.List(c.Key("popup-menu-list-"+opts.ID), &m.listState, len(items)).
+				MaxHeight(opts.MaxHeight).Padding(0, theme.ScrollbarGutter, 0, 0).Rows(func(row ui.ListRow) {
+				idx := row.Index
+				ui.Column(row.Context).Padding(theme.Space1, 0).AlignItems(ui.Stretch).Children(func() {
+					r := w.menuItemRow(row.Context, p, items[idx], idx, false, hasIcons, row.Hovered(), &curPtrHover)
+					if idx == m.hi && !items[idx].Disabled && !m.inSub {
+						panel.ActiveDescendant(r)
+					}
+				})
+			})
+			return
+		}
+		buildRows := func() {
+			for i, e := range items {
+				r := w.menuItemRow(c.Key(i), p, e, i, false, hasIcons, false, &curPtrHover)
+				if i == m.hi && !e.Disabled && !m.inSub {
+					panel.ActiveDescendant(r)
+				}
+				if i == m.subIdx && len(e.Sub) > 0 && !e.Disabled {
+					subAnchor = r
+					subEntries = e.Sub
+					subTriggerIdx = i
+				}
+			}
+		}
+		if scrollable {
+			ui.Scroll(c.Key("popup-menu-scroll-"+opts.ID)).MaxHeight(opts.MaxHeight).
+				Padding(0, theme.ScrollbarGutter, 0, 0).Children(func() {
+				ui.Column(c).Gap(theme.Space2).AlignItems(ui.Stretch).Children(buildRows)
+			})
+		} else {
+			buildRows()
+		}
+	})
+
+	if justOpened && searchPtr == nil {
+		m.panelHandle.Focus(c)
+	}
+
+	// Render level-1 submenu if still active after building all main rows.
+	if m.subIdx == subTriggerIdx && subAnchor.Valid() && len(subEntries) > 0 {
+		w.renderSubmenuPanel(c, p, subAnchor, subTriggerIdx, subEntries, scrollable, &curSubPtrHover)
+	} else {
+		subEntries = nil
+	}
+
+	m.lastPtrHover = curPtrHover
+	m.lastSubPtrHover = curSubPtrHover
+	if !m.kbNav && curPtrHover < 0 && curSubPtrHover < 0 && m.subIdx < 0 {
+		m.hi = -1
+		m.subHi = -1
+		m.inSub = false
+	}
+
+	// Keyboard navigation when the panel (not a search input) has focus.
+	if searchPtr == nil {
+		w.handleMenuKeys(c, panel, items, subEntries, useVirtualList)
+	}
+
+	if panel.OverlayShortcut(0, ui.KeyEscape) || (!justOpened && panel.PressedOutside()) {
+		w.closePopupMenu()
+	}
+}
+
+func (w *Workbench) menuSearchBar(c *ui.Context, p *theme.Palette, query *string, placeholder string, items []menuEntry, useVirtualList, scrollable bool) {
+	m := &w.menu
+	box := ui.Row(c).Height(theme.MenuSearchHeight).Padding(0, theme.Space8).Gap(theme.Space6).
+		Radius(theme.RadiusS).Background(p.Base).Border(theme.Hairline, p.Line).Shrink(0)
+	if scrollable {
+		box.Margin(0, theme.Space4, 0, 0)
+	}
+	if m.searchHandle.Focused(c) {
+		box.BorderColor(p.Accent)
+	}
+	box.Children(func() {
+		ui.Icon(c, icons.Search).FontSize(theme.SearchInputIcon).TextColor(p.Text3).Shrink(0)
+		in := ui.TextInputBase(c.Key("menu-search-input"), query).Bind(&m.searchHandle).
+			Grow(1).MinWidth(0).FontSize(theme.FontUI).TextColor(p.Text).
+			Placeholder(placeholder).PlaceholderColor(p.Text3).Label(placeholder).AutoFocus()
+		if *query != "" {
+			clearBtn := IconButton{Icon: icons.Close, Label: locales.ActionClearResults(), Size: Compact, Quiet: true}.
+				Build(c.Key("menu-search-clear"))
+			clearBtn.OnClick(func() {
+				*query = ""
+				m.searchHandle.Focus(c)
+			})
+		}
+		switch {
+		case in.Shortcut(0, ui.KeyDown):
+			m.kbNav = true
+			m.hi = nextMenuHighlight(items, m.hi, 1)
+			if useVirtualList && m.hi >= 0 {
+				m.listState.ScrollIntoView(m.hi)
+			}
+			c.Invalidate()
+		case in.Shortcut(0, ui.KeyUp):
+			m.kbNav = true
+			m.hi = nextMenuHighlight(items, m.hi, -1)
+			if useVirtualList && m.hi >= 0 {
+				m.listState.ScrollIntoView(m.hi)
+			}
+			c.Invalidate()
+		case in.Submitted():
+			if m.hi >= 0 && m.hi < len(items) && menuEntrySelectable(items[m.hi]) {
+				do := items[m.hi].Do
+				w.closePopupMenu()
+				if do != nil {
+					do()
+				}
+			}
+		case in.Shortcut(0, ui.KeyEscape):
+			w.closePopupMenu()
+		}
+	})
+}
+
+func (w *Workbench) renderSubmenuPanel(c *ui.Context, p *theme.Palette, anchor ui.Element, parentIdx int, entries []menuEntry, parentScrollable bool, ptrHover *int) {
+	hasIcons := menuHasIcons(entries)
+	subPanel := ui.Column(c.Key("popup-submenu-"+strconv.Itoa(parentIdx))).
+		AttachTo(anchor, ui.AnchorTopEnd, ui.AnchorTopStart).
+		MinWidth(theme.MenuMinWidth).MaxWidth(theme.MenuMaxWidth).Padding(theme.Space4).Gap(theme.Space2).
+		AlignItems(ui.Stretch).Background(p.Elev).Border(theme.Hairline, p.Line).Radius(theme.RadiusL).
+		Role(ui.RoleMenu)
+	if parentScrollable {
+		subPanel.Margin(0, 0, 0, theme.ScrollbarGutter+theme.Space2)
+	} else {
+		subPanel.Margin(0, theme.Space4)
+	}
+	theme.ShadowPopover.On(subPanel, p)
+	subPanel.Children(func() {
+		for i, e := range entries {
+			w.menuItemRow(c.Key(i), p, e, i, true, hasIcons, false, ptrHover)
+		}
+	})
+}
+
+func (w *Workbench) menuItemRow(c *ui.Context, p *theme.Palette, e menuEntry, idx int, isSub bool, reserveIcon bool, rowHovered bool, ptrHover *int) ui.Element {
+	if e.Sep {
+		return ui.Box(c).Height(theme.Hairline).Margin(theme.Space3, theme.Space6).Background(p.Line).Shrink(0)
+	}
+	if e.Header {
+		return ui.Row(c).Height(theme.MenuHeaderHeight).Padding(theme.Space4, theme.Space8, 0, theme.Space8).
+			Role(ui.RoleHeading).Shrink(0).Children(func() {
+			ui.Text(c, e.Label).FontSize(theme.FontCaption).FontWeight(theme.WeightSemibold).
+				TextColor(p.Text3).SingleLine()
+		})
+	}
+	m := &w.menu
+	hasSub := len(e.Sub) > 0
+	row := ui.ButtonBase(c).Height(theme.MenuRowHeight).Padding(0, theme.Space8).Gap(theme.Space8).
+		Radius(theme.RadiusS).Justify(ui.Start).Role(ui.RoleMenuItem).Label(e.Label).Disabled(e.Disabled)
+	if !e.Disabled {
+		row.Cursor(ui.CursorPointer)
+	}
+	if e.Checked {
+		row.Role(ui.RoleMenuItemCheckBox).Checked(true)
+	}
+	hovered := !e.Disabled && (row.Hovered() || rowHovered)
+	if hovered {
+		*ptrHover = idx
+		lastHover := m.lastPtrHover
+		if isSub {
+			lastHover = m.lastSubPtrHover
+		}
+		if !m.kbNav || idx != lastHover {
+			wasKb := m.kbNav
+			prevSubIdx := m.subIdx
+			m.kbNav = false
+			if isSub {
+				m.inSub = true
+				m.subHi = idx
+			} else {
+				m.inSub = false
+				m.hi = idx
+				if hasSub {
+					m.subIdx = idx
+					m.subHi = -1
+				} else if m.subIdx >= 0 {
+					m.subIdx = -1
+					m.subHi = -1
+				}
+			}
+			if wasKb || prevSubIdx != m.subIdx {
+				c.Invalidate()
+			}
+		}
+	}
+	if hasSub {
+		row.Expanded(!isSub && m.subIdx == idx)
+	}
+	active := menuItemActive(m, idx, isSub, hasSub, e.Disabled, hovered)
+
+	iconColor := p.Text2
+	labelColor := p.Text
+	noteColor := p.Text3
+	switch {
+	case e.Disabled:
+		iconColor, labelColor, noteColor = p.Text3, p.Text3, p.Text3
+	case e.Danger:
+		iconColor, labelColor = p.Deleted, p.Deleted
+	default:
+		if e.Tint.A > 0 {
+			iconColor = e.Tint
+		}
+	}
+	if active {
+		row.Background(p.Hover)
+	}
+
+	hasTrailing := e.Note != "" || e.Shortcut != "" || hasSub || e.Checked
+	row.Children(func() {
+		if reserveIcon || e.Icon != nil || e.Image != nil {
+			ui.Row(c).Size(theme.MenuIconCol, theme.MenuIconCol).Center().Shrink(0).Children(func() {
+				switch {
+				case e.Image != nil:
+					ui.Image(c, e.Image).Size(theme.MenuIconCol, theme.MenuIconCol)
+				case e.Icon != nil:
+					ui.Icon(c, e.Icon).FontSize(theme.IconSize).TextColor(iconColor)
+				}
+			})
+		}
+		ui.Text(c, e.Label).FontSize(theme.FontUI).TextColor(labelColor).SingleLine().MinWidth(0).Shrink(1)
+		if e.InlineNote != "" {
+			ui.Text(c, e.InlineNote).FontSize(theme.FontCaption).TextColor(noteColor).SingleLine().MinWidth(0).Shrink(1)
+		}
+		spacer := ui.Spacer(c)
+		if hasTrailing {
+			spacer.MinWidth(theme.Space4)
+		}
+		if e.Note != "" {
+			ui.Text(c, e.Note).FontSize(theme.FontCaption).TextColor(noteColor).SingleLine().Shrink(0)
+		}
+		if e.Shortcut != "" {
+			ui.Text(c, formatMenuShortcut(e.Shortcut)).FontSize(theme.FontKbd).TextColor(noteColor).SingleLine().Shrink(0)
+		}
+		switch {
+		case hasSub:
+			ui.Icon(c, icons.ChevronRight).FontSize(theme.IconSmall).TextColor(noteColor).Shrink(0)
+		case e.Checked:
+			ui.Icon(c, icons.Check).FontSize(theme.IconSmall).TextColor(p.AccentText).Shrink(0)
+		}
+	})
+
+	if !e.Disabled && row.Clicked() {
+		if hasSub && !isSub {
+			m.subIdx = idx
+			m.hi = idx
+			m.inSub = true
+			m.subHi = firstMenuHighlight(e.Sub)
+		} else {
+			do := e.Do
+			w.closePopupMenu()
+			if do != nil {
+				do()
+			}
+		}
+	}
+	return row
+}
+
+func (w *Workbench) handleMenuKeys(c *ui.Context, panel ui.Element, items, subItems []menuEntry, useVirtualList bool) {
+	m := &w.menu
+	switch {
+	case panel.Shortcut(0, ui.KeyDown):
+		m.kbNav = true
+		if m.inSub && len(subItems) > 0 {
+			m.subHi = nextMenuHighlight(subItems, m.subHi, 1)
+		} else {
+			m.hi = nextMenuHighlight(items, m.hi, 1)
+			m.subIdx, m.subHi, m.inSub = -1, -1, false
+			if useVirtualList && m.hi >= 0 {
+				m.listState.ScrollIntoView(m.hi)
+			}
+		}
+		c.Invalidate()
+	case panel.Shortcut(0, ui.KeyUp):
+		m.kbNav = true
+		if m.inSub && len(subItems) > 0 {
+			m.subHi = nextMenuHighlight(subItems, m.subHi, -1)
+		} else {
+			m.hi = nextMenuHighlight(items, m.hi, -1)
+			m.subIdx, m.subHi, m.inSub = -1, -1, false
+			if useVirtualList && m.hi >= 0 {
+				m.listState.ScrollIntoView(m.hi)
+			}
+		}
+		c.Invalidate()
+	case panel.Shortcut(0, ui.KeyRight):
+		if !m.inSub && m.hi >= 0 && m.hi < len(items) && len(items[m.hi].Sub) > 0 && !items[m.hi].Disabled {
+			m.kbNav = true
+			m.subIdx = m.hi
+			m.inSub = true
+			m.subHi = firstMenuHighlight(items[m.hi].Sub)
+			c.Invalidate()
+		}
+	case panel.Shortcut(0, ui.KeyLeft):
+		if m.inSub || m.subIdx >= 0 {
+			m.kbNav = true
+			m.inSub = false
+			m.subIdx = -1
+			m.subHi = -1
+			c.Invalidate()
+		}
+	case panel.Shortcut(0, ui.KeyEnter), panel.Shortcut(0, ui.KeySpace):
+		if m.inSub && m.subHi >= 0 && m.subHi < len(subItems) && menuEntrySelectable(subItems[m.subHi]) {
+			do := subItems[m.subHi].Do
+			w.closePopupMenu()
+			if do != nil {
+				do()
+			}
+		} else if m.hi >= 0 && m.hi < len(items) && menuEntrySelectable(items[m.hi]) {
+			if len(items[m.hi].Sub) > 0 {
+				m.kbNav = true
+				m.subIdx = m.hi
+				m.inSub = true
+				m.subHi = firstMenuHighlight(items[m.hi].Sub)
+				c.Invalidate()
+			} else {
+				do := items[m.hi].Do
+				w.closePopupMenu()
+				if do != nil {
+					do()
+				}
+			}
+		}
+	}
+}
+
+// formatMenuShortcut inserts a thin space after macOS modifier symbols
+// (⌃, ⌥, ⇧, ⌘) before the following glyph so symbols like "⌘⌫" or "⇧⌘P"
+// never visually collide in proportional UI fonts. Non-macOS strings such
+// as "Ctrl+K S" are returned unchanged.
+func formatMenuShortcut(s string) string {
+	if !strings.ContainsAny(s, "⌃⌥⇧⌘") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 6)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteRune(r)
+		i += size
+		if isMacModSymbol(r) && i < len(s) {
+			next, _ := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(next) {
+				b.WriteRune('\u2009')
+			}
+		}
+	}
+	return b.String()
+}
+
+func isMacModSymbol(r rune) bool {
+	switch r {
+	case '⌃', '⌥', '⇧', '⌘':
+		return true
+	}
+	return false
+}
+
+// menuItemActive reports whether menu row idx should paint in its active/hover
+// state. In pointer mode (!m.kbNav), only the currently hovered item (or the
+// parent item of an open submenu) is active, so moving off an item clears its
+// highlight immediately with zero retention. In keyboard mode (m.kbNav), only
+// the keyboard-focused index (and open submenu parent) is active.
+func menuItemActive(m *popupMenuState, idx int, isSub, hasSub, disabled, hovered bool) bool {
+	if disabled {
+		return false
+	}
+	if m.kbNav {
+		return (!isSub && (m.hi == idx || (hasSub && m.subIdx == idx))) ||
+			(isSub && m.inSub && m.subHi == idx)
+	}
+	return hovered || (!isSub && hasSub && m.subIdx == idx)
+}
+
+func menuEntrySelectable(e menuEntry) bool {
+	return !e.Sep && !e.Header && e.Search == nil && !e.Disabled
+}
+
+func firstMenuHighlight(entries []menuEntry) int {
+	for i, e := range entries {
+		if menuEntrySelectable(e) {
+			return i
+		}
+	}
+	return -1
+}
+
+func nextMenuHighlight(entries []menuEntry, cur, step int) int {
+	n := len(entries)
+	if n == 0 {
+		return -1
+	}
+	if cur < 0 || cur >= n {
+		if step >= 0 {
+			return firstMenuHighlight(entries)
+		}
+		for i := n - 1; i >= 0; i-- {
+			if menuEntrySelectable(entries[i]) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := 1; i <= n; i++ {
+		next := ((cur+step*i)%n + n) % n
+		if menuEntrySelectable(entries[next]) {
+			return next
+		}
+	}
+	return -1
+}
+
+func extractMenuSearch(entries []menuEntry) (search *string, placeholder string, rest []menuEntry) {
+	rest = make([]menuEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Search != nil && search == nil {
+			search = e.Search
+			placeholder = e.Label
+			continue
+		}
+		rest = append(rest, e)
+	}
+	return search, placeholder, rest
+}
+
+func menuHasIcons(entries []menuEntry) bool {
+	for _, e := range entries {
+		if e.Icon != nil || e.Image != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func menuHasSubmenus(entries []menuEntry) bool {
+	for _, e := range entries {
+		if len(e.Sub) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// filterMenuEntries filters entries by query (case-insensitive substring match
+// on Label, Note, InlineNote), keeping only section headers that still have
+// matching entries beneath them and removing redundant separators.
+func filterMenuEntries(entries []menuEntry, query string) []menuEntry {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return cleanMenuSeparators(entries)
+	}
+	var out []menuEntry
+	var pendingHeader *menuEntry
+	for _, e := range entries {
+		switch {
+		case e.Sep:
+			pendingHeader = nil
+		case e.Header:
+			h := e
+			pendingHeader = &h
+		default:
+			if strings.Contains(strings.ToLower(e.Label), q) ||
+				strings.Contains(strings.ToLower(e.Note), q) ||
+				strings.Contains(strings.ToLower(e.InlineNote), q) {
+				if pendingHeader != nil {
+					if len(out) > 0 {
+						out = append(out, menuEntry{Sep: true})
+					}
+					out = append(out, *pendingHeader)
+					pendingHeader = nil
+				}
+				out = append(out, e)
+			}
+		}
+	}
+	return cleanMenuSeparators(out)
+}
+
+func cleanMenuSeparators(entries []menuEntry) []menuEntry {
+	var out []menuEntry
+	for _, e := range entries {
+		if e.Sep {
+			if len(out) == 0 || out[len(out)-1].Sep {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	for len(out) > 0 && out[len(out)-1].Sep {
+		out = out[:len(out)-1]
+	}
+	return out
+}

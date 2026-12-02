@@ -1,0 +1,615 @@
+package app
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/BeyondXinXin/Hush/internal/mygo"
+	"github.com/BeyondXinXin/Hush/internal/mygo/plugins/terminal"
+	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
+
+	"github.com/BeyondXinXin/Hush/internal/fsutil"
+	"github.com/BeyondXinXin/Hush/internal/icons"
+	"github.com/BeyondXinXin/Hush/internal/keymap"
+	"github.com/BeyondXinXin/Hush/internal/settings"
+	"github.com/BeyondXinXin/Hush/internal/shellenv"
+	"github.com/BeyondXinXin/Hush/internal/termsvc"
+	"github.com/BeyondXinXin/Hush/internal/theme"
+	"github.com/BeyondXinXin/Hush/locales"
+)
+
+// termSession is a shell in the bottom panel.
+type termSession struct {
+	id int
+	// term is the terminal, nil while it starts.
+	term *terminal.Terminal
+	// shell is the shell's name; title the title the program set, ""
+	// until it sets one; name the user's, "" until they rename it.
+	shell, title, name string
+	// dir is the folder the shell started in.
+	dir string
+	// exited tells that the program ended, with code; closed that the
+	// session closed.
+	exited, closed bool
+	code           int
+	// send is typed into the terminal once it starts.
+	send []byte
+	view ui.Handle
+}
+
+// label keeps custom names and program titles, shortening executable paths
+// reported by Windows shells for the toolbar.
+func (s *termSession) label() string {
+	switch {
+	case s.name != "":
+		return s.name
+	case s.title != "":
+		if ext := filepath.Ext(s.title); strings.EqualFold(ext, ".exe") {
+			return strings.TrimSuffix(filepath.Base(s.title), ext)
+		}
+		return s.title
+	case s.shell != "":
+		return s.shell
+	}
+	return locales.PanelTerminal()
+}
+
+// termState is the terminal sessions of the bottom panel.
+type termState struct {
+	sessions []*termSession
+	// active is the id of the session the panel shows, 0 for none.
+	active int
+	nextID int
+	// focus gives the active session's view the focus as it shows next.
+	focus bool
+	// rename is the session being renamed, nil for none.
+	rename *termRename
+}
+
+// termRename holds an in-progress edit of a session's name.
+type termRename struct {
+	id       int
+	text     string
+	input    ui.Handle
+	focused  bool
+	selected bool
+}
+
+func (t *termState) session(id int) *termSession {
+	for _, s := range t.sessions {
+		if s.id == id {
+			return s
+		}
+	}
+	return nil
+}
+
+func (t *termState) current() *termSession { return t.session(t.active) }
+
+// termFocused tells whether the active session's terminal has the focus.
+func (w *Workbench) termFocused(c *ui.Context) bool {
+	s := w.term.current()
+	return s != nil && w.bottomOpen && w.section == sectionTerminal && s.view.Focused(c)
+}
+
+// toggleTerminal shows the terminal in the bottom panel with the focus, a
+// session started if none is; or hides the panel when the terminal already
+// has the focus.
+func (w *Workbench) toggleTerminal() {
+	if w.bottomOpen && w.section == sectionTerminal && len(w.term.sessions) > 0 && w.termHasFocus {
+		w.bottomOpen, w.bottomMax = false, false
+		return
+	}
+	w.showTerminal()
+}
+
+// toggleTerminalButton handles clicks on the title bar's console button: hides
+// the panel if the terminal is already open with a session, else shows it.
+func (w *Workbench) toggleTerminalButton() {
+	if w.bottomOpen && w.section == sectionTerminal && len(w.term.sessions) > 0 {
+		w.bottomOpen, w.bottomMax = false, false
+		return
+	}
+	w.showTerminal()
+}
+
+// showTerminal shows the terminal in the bottom panel and gives it the
+// focus, starting a session if none is.
+func (w *Workbench) showTerminal() {
+	w.bottomOpen, w.section = true, sectionTerminal
+	if len(w.term.sessions) == 0 {
+		w.newTerminal("")
+		return
+	}
+	w.term.focus = true
+}
+
+// termDir is where a session starts by default: the folder open, else the
+// home folder injected by main.
+func (w *Workbench) termDir() string {
+	if w.ws != nil {
+		return w.ws.Root()
+	}
+	return w.opts.HomeDir
+}
+
+// processEnv returns the process environment, preferring the injected hook.
+func (w *Workbench) processEnv() []string {
+	if w.opts.Environ != nil {
+		return w.opts.Environ()
+	}
+	return os.Environ()
+}
+
+// newTerminal starts a session in dir, the default folder when "", and
+// shows it with the focus.
+func (w *Workbench) newTerminal(dir string) *termSession {
+	w.commitRename()
+	if dir == "" {
+		dir = w.termDir()
+	}
+	t := &w.term
+	t.nextID++
+	s := &termSession{id: t.nextID, dir: dir}
+	t.sessions = append(t.sessions, s)
+	t.active, t.focus = s.id, true
+	w.bottomOpen, w.section = true, sectionTerminal
+	w.startTerminal(s)
+	return s
+}
+
+// termFont is the terminal's font as the settings size it.
+func (w *Workbench) termFont() terminal.Font {
+	size := w.set.TerminalFontSize
+	if size <= 0 {
+		size = settings.DefaultTerminalFontSize
+	}
+	return terminal.Font{Family: w.codeFont().Family, Size: size}
+}
+
+type terminalEnvironment struct {
+	dir, version, goos string
+	inherited          []string
+	user               map[string]string
+}
+
+func (e terminalEnvironment) resolve(base []string) []string {
+	return blankInherited(termsvc.SessionEnv(base, e.dir, e.version, e.user), e.inherited, e.goos)
+}
+
+// startTerminal starts s's shell in the background: the shell of the
+// settings, in the login shell's environment.
+func (w *Workbench) startTerminal(s *termSession) {
+	setting := w.set.TerminalShell
+	env := terminalEnvironment{
+		dir: s.dir, version: mygo.App.Version(), goos: w.goos,
+		inherited: w.processEnv(), user: maps.Clone(w.set.TerminalEnv),
+	}
+
+	o := terminal.Options{
+		Dir:              env.dir,
+		Font:             w.termFont(),
+		Theme:            oneDarkTerminal,
+		DarkTheme:        oneDarkTerminal,
+		ShellIntegration: true,
+		NoExitMessage:    true,
+		NoClipboardWrite: true,
+		OpenLink:         func(link string) bool { return openTerminalLink(w.services.OpenURL, link) },
+		MinimumContrast:  theme.TerminalMinContrast,
+		Padding:          terminal.Padding{X: theme.TerminalPadX, Y: theme.TerminalPadY},
+		OnTitle:          func(title string) { w.update(func() { s.title = title }) },
+		OnExit:           func(code int) { w.update(func() { w.termExited(s, code) }) },
+		OnKey:            func(mods ui.Modifiers, key ui.Key) bool { return w.termKey(s, mods, key) },
+	}
+	go func() {
+		base, _ := shellenv.Resolve(context.Background(), 5*time.Second)
+		if len(base) == 0 {
+			base = env.inherited
+		}
+		shell := termsvc.Default(setting, base)
+		o.Command = append([]string{shell.Path}, shell.Args...)
+		o.Env = env.resolve(base)
+		term, err := terminal.New(o)
+		w.update(func() {
+			if s.closed {
+				if term != nil {
+					go term.Close()
+				}
+				w.dropSession(s)
+				return
+			}
+			if err != nil {
+				msg := locales.TerminalStartFailed(err.Error())
+				w.logf(outputApp, true, msg)
+				w.toast(msg)
+				w.dropSession(s)
+				return
+			}
+			s.term, s.shell = term, termsvc.Title(shell)
+			if len(s.send) > 0 {
+				term.Send(s.send)
+				s.send = nil
+			}
+			w.logf(outputApp, false, locales.OutputTerminalStarted(s.shell, s.dir))
+		})
+	}()
+}
+
+// openTerminalLink always handles the event so MyGo cannot fall back to
+// the system opener when a terminal supplies a disallowed URL.
+func openTerminalLink(open func(string), link string) bool {
+	if ui.SafeToOpen(link) {
+		open(link)
+	}
+	return true
+}
+
+// blankInherited returns env with the variables of inherited (which MyGo's
+// terminal plugin starts from) that env leaves out set to empty, so parent
+// variables stripped by termsvc.SessionEnv are neutralized. On Windows,
+// inherited casing lets MyGo's case-sensitive merge replace the right entry.
+func blankInherited(env, inherited []string, goos string) []string {
+	windows := goos == "windows"
+	positions := make(map[string]int, len(env))
+	for i, kv := range env {
+		if _, norm := envEntryKey(kv, windows); norm != "" {
+			positions[norm] = i
+		}
+	}
+	out := slices.Clone(env)
+	for _, kv := range inherited {
+		raw, norm := envEntryKey(kv, windows)
+		if norm == "" {
+			continue
+		}
+		if i, ok := positions[norm]; !ok {
+			positions[norm] = len(out)
+			out = append(out, raw+"=")
+		} else if windows {
+			name, _ := envEntryKey(out[i], true)
+			if raw != name {
+				out[i] = raw + out[i][len(name):]
+			}
+		}
+	}
+	return out
+}
+
+func envEntryKey(entry string, windows bool) (raw, norm string) {
+	start := 0
+	if windows && strings.HasPrefix(entry, "=") {
+		// Windows per-drive working-directory entries start with '=' (e.g. "=C:").
+		start = 1
+	}
+	end := strings.IndexByte(entry[start:], '=')
+	if end <= 0 {
+		return "", ""
+	}
+	raw = entry[:start+end]
+	if windows {
+		return raw, strings.ToUpper(raw)
+	}
+	return raw, raw
+}
+
+// termExited records and displays the exit code.
+func (w *Workbench) termExited(s *termSession, code int) {
+	if s.closed || s.exited {
+		return
+	}
+	s.exited, s.code = true, code
+	if s.term != nil {
+		s.term.Feed([]byte("\r\n\x1b[0;2m" + locales.TerminalExited(strconv.Itoa(code)) + "\x1b[0m"))
+	}
+	w.logf(outputApp, code != 0, locales.OutputTerminalExited(s.label(), strconv.Itoa(code)))
+}
+
+// termKey sees a key press of s's terminal before the terminal on the main
+// thread: the keymap's keys allowed over the terminal run their actions, and
+// once the program has ended any other key closes the session. The rest go
+// to the terminal, Ctrl+C and the editing keys among them.
+func (w *Workbench) termKey(s *termSession, mods ui.Modifiers, key ui.Key) bool {
+	if k, ok := chordKey(mods, key); ok && w.keys.PassToApp(keymap.Chord{k}) {
+		w.press(k, false)
+		return true
+	}
+	if s.exited {
+		if mods&ui.Super != 0 {
+			return false
+		}
+		if _, ok := keyCodes[key]; ok {
+			w.closeSession(s.id)
+		}
+		return true
+	}
+	return false
+}
+
+// closeSession closes session id, ending its program, and shows the one
+// beside it.
+func (w *Workbench) closeSession(id int) {
+	s := w.term.session(id)
+	if s == nil {
+		return
+	}
+	if s.term != nil {
+		go s.term.Close()
+	}
+	w.dropSession(s)
+}
+
+// dropSession forgets s, the one beside it becoming active.
+func (w *Workbench) dropSession(s *termSession) {
+	t := &w.term
+	s.closed = true
+	i := slices.Index(t.sessions, s)
+	if i < 0 {
+		return
+	}
+	t.sessions = slices.Delete(t.sessions, i, i+1)
+	if t.rename != nil && t.rename.id == s.id {
+		t.rename = nil
+	}
+	if t.active != s.id {
+		return
+	}
+	t.active = 0
+	if n := len(t.sessions); n > 0 {
+		t.active = t.sessions[min(i, n-1)].id
+		t.focus = true
+	} else {
+		t.focus = false
+	}
+}
+
+// closeAllSessions ends every session, as the window closes.
+func (w *Workbench) closeAllSessions() {
+	for _, s := range slices.Clone(w.term.sessions) {
+		s.closed = true
+		if s.term != nil {
+			_ = s.term.Close()
+		}
+	}
+	w.term.sessions, w.term.active, w.term.rename = nil, 0, nil
+}
+
+// clearSession clears session id's screen.
+func (w *Workbench) clearSession(id int) {
+	if s := w.term.session(id); s != nil && s.term != nil && !s.exited {
+		s.term.ClearScreen()
+	}
+}
+
+// startRenameSession edits the session's name in the toolbar.
+func (w *Workbench) startRenameSession(id int) {
+	if s := w.term.session(id); s != nil {
+		w.term.rename = &termRename{id: id, text: s.label()}
+	}
+}
+
+// commitRename names the session being renamed; an empty name gives it
+// its title back.
+func (w *Workbench) commitRename() {
+	r := w.term.rename
+	if r == nil {
+		return
+	}
+	w.term.rename = nil
+	if s := w.term.session(r.id); s != nil {
+		s.name = strings.TrimSpace(r.text)
+	}
+}
+
+// openInTerminal starts a session in the folder of path, path itself when
+// it is a folder.
+func (w *Workbench) openInTerminal(path string) {
+	if !w.isDir(path) {
+		path = filepath.Dir(path)
+	}
+	w.newTerminal(path)
+}
+
+// runInTerminal types line into a session in dir, without pressing Enter:
+// reuses the active session when its working directory matches dir, else
+// starts a new session there.
+func (w *Workbench) runInTerminal(dir, line string) {
+	s := w.term.current()
+	reuse := false
+	if s != nil && !s.exited && s.term != nil {
+		curDir := s.term.Dir()
+		if curDir == "" {
+			curDir = s.dir
+		}
+		reuse = curDir != "" && fsutil.EqualPath(curDir, dir)
+	}
+	if !reuse {
+		s = w.newTerminal(dir)
+	}
+	if s.term != nil {
+		s.term.Send([]byte(line))
+	} else {
+		s.send = append(s.send, line...)
+	}
+	w.bottomOpen, w.section, w.term.focus, w.term.active = true, sectionTerminal, true, s.id
+}
+
+// setTerminalFont sizes the text of every session as the settings say.
+func (w *Workbench) setTerminalFont() {
+	f := w.termFont()
+	for _, s := range w.term.sessions {
+		if s.term != nil {
+			s.term.SetFont(f)
+		}
+	}
+}
+
+func (w *Workbench) terminalControls(c *ui.Context, p *theme.Palette) {
+	IconButton{Icon: icons.Add, Label: locales.ActionTerminalNew(), Keys: w.shortcut("terminal.new")}.
+		Build(c.Key("term-new")).OnClick(func() { w.newTerminal("") })
+	s := w.term.current()
+	if s == nil {
+		return
+	}
+	picker := IconButton{Icon: icons.ChevronDown, Label: locales.TerminalSessions(), Size: Compact}.
+		Build(c.Key("term-picker")).Role(ui.RoleMenuButton)
+	w.popupMenu(c, p, picker, popupMenuOptions{
+		ID: "term-picker", At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, MaxHeight: theme.StatusMenuMaxHeight,
+	}, func() []menuEntry {
+		items := make([]menuEntry, 0, len(w.term.sessions))
+		for _, session := range w.term.sessions {
+			items = append(items, menuEntry{
+				Label: strconv.Itoa(session.id) + " · " + session.label(), Icon: icons.Session,
+				InlineNote: tildePath(session.dir, w.opts.HomeDir), Checked: session.id == w.term.active,
+				Do: func() {
+					w.commitRename()
+					w.term.active, w.term.focus = session.id, true
+				},
+			})
+		}
+		return items
+	})
+	w.termNameButton(c.Key("term-name-"+strconv.Itoa(s.id)), p, s)
+	IconButton{Icon: icons.Delete, Label: locales.ActionTerminalClose()}.Build(c.Key("term-close")).
+		OnClick(func() { w.closeSession(s.id) })
+	more := IconButton{Icon: icons.More, Label: locales.ActionMore()}.Build(c.Key("term-more")).Role(ui.RoleMenuButton)
+	w.popupMenu(c, p, more, popupMenuOptions{ID: "term-more", At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd},
+		func() []menuEntry { return w.termMenuEntries(s.id) })
+}
+
+// Clicking the name focuses the terminal. Middle-click closes the session
+// and double-click edits its name.
+func (w *Workbench) termNameButton(c *ui.Context, p *theme.Palette, s *termSession) {
+	if r := w.term.rename; r != nil && r.id == s.id {
+		w.termRenameInput(c, p, r)
+		return
+	}
+	label := s.label()
+	tip := label
+	if s.title != "" && s.name == "" {
+		tip = s.title
+	}
+	if s.dir != "" {
+		tip += " — " + tildePath(s.dir, w.opts.HomeDir)
+	}
+	b := ui.ButtonBase(c).Height(theme.IconButtonSmall).MaxWidth(theme.TermNameMax).
+		Padding(0, theme.Space4).Gap(theme.Space4).Radius(theme.RadiusS).Cursor(ui.CursorPointer).Label(label).Tooltip(tip)
+	color := p.Text
+	if b.Hovered() || b.Pressed() {
+		b.Background(p.Hover)
+		color = p.TabText
+	}
+	if s.exited {
+		b.Description(locales.TerminalExitCode(strconv.Itoa(s.code)))
+	}
+	b.Children(func() {
+		ui.Icon(c, icons.Session).FontSize(theme.IconSize).TextColor(color).Shrink(0)
+		ui.Text(c, label).FontSize(theme.FontSmall).TextColor(color).SingleLine().MinWidth(0).Shrink(1)
+		if s.exited {
+			ui.Text(c, strconv.Itoa(s.code)).Font(theme.CodeFont).FontSize(theme.FontCount).TextColor(color).
+				SingleLine().Shrink(0)
+		}
+	})
+	w.contextMenu(b, func() []menuEntry { return w.termMenuEntries(s.id) })
+	if btn, ok := b.PressedButton(); ok && btn == 2 {
+		w.closeSession(s.id)
+		return
+	}
+	if b.DoubleClicked() {
+		w.startRenameSession(s.id)
+		return
+	}
+	if b.Clicked() {
+		w.term.focus = true
+	}
+}
+
+// Enter or leaving the input saves the name. Escape cancels the edit.
+func (w *Workbench) termRenameInput(c *ui.Context, p *theme.Palette, r *termRename) {
+	in := ui.TextInputBase(c, &r.text).Bind(&r.input).Width(theme.TermRenameWidth).Height(theme.PillHeight).
+		Padding(0, theme.Space4).Radius(theme.RadiusS).Background(p.Elev).Border(theme.Hairline, p.Accent).
+		FontSize(theme.FontSmall).TextColor(p.Text).Label(locales.ActionRename()).AutoFocus()
+	if !r.selected {
+		r.selected = true
+		in.SetTextSelection(0, utf8.RuneCountInString(r.text))
+	}
+	switch {
+	case in.Shortcut(0, ui.KeyEscape):
+		w.term.rename = nil
+		w.term.focus = true
+	case in.Submitted():
+		w.commitRename()
+		w.term.focus = true
+	case in.Focused():
+		r.focused = true
+	case r.focused:
+		w.commitRename()
+	}
+}
+
+// termMenuEntries lists actions for the active session.
+func (w *Workbench) termMenuEntries(id int) []menuEntry {
+	s := w.term.session(id)
+	return []menuEntry{
+		{
+			Icon:  icons.Edit,
+			Label: locales.ActionRename(),
+			Do:    func() { w.startRenameSession(id) },
+		},
+		{
+			Icon:     icons.Clear,
+			Label:    locales.ActionTerminalClear(),
+			Disabled: s == nil || s.term == nil || s.exited,
+			Do:       func() { w.clearSession(id) },
+		},
+		{Sep: true},
+		{
+			Icon:  icons.Delete,
+			Label: locales.ActionTerminalClose(),
+			Do:    func() { w.closeSession(id) },
+		},
+	}
+}
+
+// terminalView is the active session's terminal, or how to start one.
+func (w *Workbench) terminalView(c *ui.Context, p *theme.Palette) {
+	s := w.term.current()
+	if s == nil {
+		emptyState(c, p, icons.Terminal, locales.TerminalEmptyTitle(),
+			locales.TerminalEmpty(w.withKeys(locales.ActionTerminalNew(), "terminal.new")))
+		return
+	}
+	if s.term == nil {
+		// Starting: the base the terminal will show on.
+		ui.Box(c.Key("term-" + strconv.Itoa(s.id))).Grow(1).MinHeight(0).Background(p.Base)
+		return
+	}
+	terminal.View(c.Key("term-"+strconv.Itoa(s.id)), s.term).Bind(&s.view).Grow(1).MinHeight(0).
+		Label(locales.TerminalLabel(s.label()))
+	if w.term.focus {
+		w.term.focus = false
+		s.view.Focus(c)
+	}
+}
+
+// tildePath is path with home replaced by ~, as shells show it.
+func tildePath(path, home string) string {
+	if home == "" {
+		return path
+	}
+	if fsutil.EqualPath(path, home) {
+		return "~"
+	}
+	prefix := strings.TrimRight(home, `/\`) + string(filepath.Separator)
+	if len(path) > len(prefix) && fsutil.EqualPath(path[:len(prefix)-1], strings.TrimRight(home, `/\`)) &&
+		(path[len(prefix)-1] == '/' || path[len(prefix)-1] == '\\') {
+		return "~" + string(filepath.Separator) + path[len(prefix):]
+	}
+	return path
+}
