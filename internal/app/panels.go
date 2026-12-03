@@ -13,7 +13,11 @@ import (
 // leftPanel is the left panel, width wide: a head with the view's title
 // and actions, and the view.
 func (w *Workbench) leftPanel(c *ui.Context, p *theme.Palette, width float32) {
-	ui.Column(c).Width(width).Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Background(p.Base).
+	background := p.Base
+	if w.view == viewFiles {
+		background = p.Elev
+	}
+	ui.Column(c).Width(width).Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Background(background).
 		Role(ui.RoleComplementary).Children(func() {
 		ui.Row(c).Height(theme.DockHeadHeight).Shrink(0).Padding(0, theme.Space8, 0, theme.Space10).Gap(theme.Space4).
 			Children(func() {
@@ -27,6 +31,8 @@ func (w *Workbench) leftPanel(c *ui.Context, p *theme.Palette, width float32) {
 			w.filesView(c, p)
 		case viewSearch:
 			w.searchView(c, p)
+		case viewBookmarks:
+			w.bookmarksPanel(c, p)
 		}
 	})
 }
@@ -35,6 +41,8 @@ func (w *Workbench) viewTitle() string {
 	switch w.view {
 	case viewSearch:
 		return locales.ViewSearch()
+	case viewBookmarks:
+		return "书签"
 	}
 	return locales.ViewFiles()
 }

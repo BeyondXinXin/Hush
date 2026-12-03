@@ -25,7 +25,7 @@ func TestTitleBarNavigation(t *testing.T) {
 			}
 			tt.Frame()
 			right := float32(0)
-			for _, label := range []string{locales.AppName(), locales.ViewFiles(), locales.ViewSearch(), locales.NavigationConsole(), locales.NavigationSettings()} {
+			for _, label := range []string{locales.AppName(), locales.ViewFiles(), locales.ViewSearch(), "书签", locales.NavigationConsole(), locales.NavigationSettings()} {
 				r, ok := tt.Find(label)
 				if !ok || r.W <= 0 || r.X < right || r.Y < 0 || r.Y+r.H > theme.TitleBarHeight {
 					t.Fatalf("title bar item %s has unexpected bounds %+v, previous right %f", label, r, right)

@@ -189,7 +189,7 @@ func TestOutputState(t *testing.T) {
 func TestTermKeyPassToAppAndExited(t *testing.T) {
 	w := New(Options{})
 	w.goos = "darwin"
-	bindTestKeys(w, keymap.Binding{Action: "view.search", Keys: "mod+f"}, keymap.Binding{Action: "terminal.toggle", Keys: "ctrl+`"})
+	bindTestKeys(w, keymap.Binding{Action: "view.search", Keys: "mod+f"})
 	s := &termSession{id: 1, dir: "/tmp"}
 	w.term.sessions = []*termSession{s}
 	w.term.active = 1
@@ -219,6 +219,15 @@ func TestTermKeyPassToAppAndExited(t *testing.T) {
 	}
 	if w.bottomOpen {
 		t.Fatal("Ctrl+` did not hide focused terminal")
+	}
+	w.termHasFocus = false
+	toggle := ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyBackquote}
+	if !w.editorInput(toggle) || !w.bottomOpen || !w.term.focus || w.term.current() != s {
+		t.Fatal("editor shortcut did not reopen and focus the same session")
+	}
+	w.bottomMax = true
+	if !w.editorInput(toggle) || w.bottomOpen || w.bottomMax || w.term.current() != s {
+		t.Fatal("editor shortcut did not hide the visible console and preserve the session")
 	}
 
 	// Once exited: Super+C does not close, PassToApp still runs, any other key closes.

@@ -44,6 +44,9 @@ func (f *FindBar) Replacing() bool      { return f.ed.find.replacing && !f.ed.o.
 func (f *FindBar) SetReplacing(on bool) { f.ed.find.replacing = on }
 func (f *FindBar) CanReplace() bool     { return !f.ed.o.readOnly }
 
+// EditorWidth is the width available to the widget in this editor pane.
+func (f *FindBar) EditorWidth() float32 { return f.ed.fitWidth() }
+
 // Matches returns how many matches there are, and the index of the one
 // selected, -1 without matches.
 func (f *FindBar) Matches() (count, current int) {

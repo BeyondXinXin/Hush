@@ -1,16 +1,17 @@
 package app
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
-
+	"github.com/BeyondXinXin/Hush/internal/update"
 	"github.com/BeyondXinXin/Hush/locales"
 )
 
-func TestAboutSettingsLinks(t *testing.T) {
-	w := New(Options{AppVersion: "1.2.3"})
+func TestSettingsAboutUpdate(t *testing.T) {
+	quits := 0
+	u := &editorUpdates{refresh: func() {}, quit: func() { quits++ }}
+	w := New(Options{AppVersion: "1.2.3", updates: u})
 	t.Cleanup(w.shutdown)
 	w.openSettingsPage()
 	tt := ui.NewTester(w.View, 1000, 720)
@@ -18,43 +19,20 @@ func TestAboutSettingsLinks(t *testing.T) {
 	if err := tt.Click(locales.SettingsCatAbout()); err != nil {
 		t.Fatal(err)
 	}
-	for _, link := range []struct{ label, url string }{
-		{locales.SettingsReportIssue(), hushIssuesURL},
-		{locales.SettingsLicense(), hushLicenseURL},
-	} {
-		if _, ok := tt.AccessByRole(ui.RoleLink, link.label); !ok {
-			t.Fatalf("missing accessible link %q", link.label)
-		}
-		if err := tt.Click(link.label); err != nil {
-			t.Fatal(err)
-		}
-		if urls := tt.OpenedURLs(); !slices.Contains(urls, link.url) {
-			t.Errorf("opened URLs = %v, want %q", urls, link.url)
-		}
-	}
-}
-
-func TestSettingsFilterIncludesAbout(t *testing.T) {
-	const version = "1.2.3"
-	w := New(Options{AppVersion: version})
-	t.Cleanup(w.shutdown)
-	w.page.cat = catEditor
-	w.openSettingsPage()
-	tt := ui.NewTester(w.View, 1000, 720)
-	for _, filter := range []string{locales.AppName(), version, locales.SettingsReportIssue()} {
+	for _, filter := range []string{"", locales.AppName(), "1.2.3", locales.SettingsCheckUpdates()} {
 		w.page.filter = filter
 		tt.Frame()
-		if _, ok := tt.AccessByRole(ui.RoleLink, locales.SettingsReportIssue()); !ok {
-			t.Errorf("filter %q did not show About", filter)
+		if _, ok := tt.AccessByRole(ui.RoleButton, locales.SettingsCheckUpdates()); !ok {
+			t.Fatalf("missing update button for filter %q", filter)
 		}
 	}
-
-	w.page.filter = "update."
+	u.pending = &update.Pending{}
 	tt.Frame()
-	if _, ok := tt.Find(locales.SettingsNoMatch()); !ok {
-		t.Fatal("removed update settings still match the filter")
+	if err := tt.Click("重启并更新"); err != nil || quits != 1 || !u.restarting {
+		t.Fatalf("restart click: %v, quits %d", err, quits)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleLink, locales.SettingsReportIssue()); ok {
-		t.Errorf("filter %q unexpectedly showed About", w.page.filter)
+	u.cancelRestart()
+	if u.restarting || u.pending == nil {
+		t.Fatal("canceling quit should retain the downloaded update for retry")
 	}
 }

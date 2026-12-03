@@ -94,6 +94,9 @@ func (a *App) askQuitWindow(plan *quitPlan, w *appWindow) {
 	}, func() {
 		if a.quitting == plan {
 			a.quitting = nil
+			if u := a.opts.updates; u != nil {
+				u.cancelRestart()
+			}
 		}
 	})
 }

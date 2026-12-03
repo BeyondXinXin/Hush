@@ -93,7 +93,7 @@ func (ed *editor) paint(p *ui.Painter, r ui.Rect) {
 		ed.builtViewH = ed.viewH
 		ed.services.Invalidate()
 	}
-	if ed.find.open && findBarSize(ed.laidW) != findBarSize(ed.find.builtW) {
+	if ed.find.open && ed.laidW != ed.find.builtW {
 		ed.services.Invalidate()
 	}
 	more := false
@@ -194,7 +194,7 @@ func (ed *editor) prepare(f *frame) {
 		}
 	}
 	p := ed.primary()
-	if !p.empty() && p.end()-p.start() <= 200 && t.LineOf(p.start()) == t.LineOf(p.end()) {
+	if !ed.find.open && !p.empty() && p.end()-p.start() <= 200 && t.LineOf(p.start()) == t.LineOf(p.end()) {
 		if s := t.Slice(p.start(), p.end()); strings.TrimSpace(s) != "" {
 			f.occurrence = s
 		}
@@ -434,7 +434,20 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				c = ct.CurrentMatch
 			}
 			a, b := max(m.start-l.start, 0), min(m.end-l.start, len(l.text))
-			ed.fillRange(p, f, l, row, ox, y, l.toDisp(a, false), l.toDisp(b, false), c, 2)
+			f.rects = mergeRects(v.rangeRects(l, row, l.toDisp(a, false), l.toDisp(b, false), f.rects[:0]))
+			if m.start == m.end {
+				d := l.toDisp(a, false)
+				if l.rowOf(d, false) == ri {
+					f.rects = append(f.rects, ui.Rect{X: v.xOf(l, row, d), W: 2})
+				}
+			}
+			for _, rc := range f.rects {
+				rect := ui.Rect{X: ox + rc.X, Y: y, W: rc.W, H: lh}
+				p.Fill(rect, c, 0)
+				if m == f.current && ct.CurrentMatchBorder.A > 0 {
+					p.Stroke(rect, ct.CurrentMatchBorder, 0, 1)
+				}
+			}
 		}
 		if f.occurrence != "" {
 			for at := 0; ; {
@@ -457,6 +470,9 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 		for _, s := range ed.sels {
 			if s.empty() || s.end() < l.start || s.start() > l.start+len(l.text) {
 				continue
+			}
+			if ed.find.open && s.start() == f.current.start && s.end() == f.current.end {
+				continue // The current match already has its own fill and outline.
 			}
 			a, b := max(s.start()-l.start, 0), min(s.end()-l.start, len(l.text))
 			da, db := l.toDisp(a, false), l.toDisp(b, true)
@@ -799,7 +815,14 @@ func (ed *editor) paintGutter(p *ui.Painter, r ui.Rect, f *frame) {
 			for _, m := range ed.o.gutterMarks {
 				if m.Line == line {
 					d := lh * 0.45
-					p.Fill(ui.Rect{X: r.X + 3, Y: ny + (lh-d)/2, W: d, H: d}, m.Color, d/2)
+					if m.Bookmark {
+						x, y := r.X+2, ny+(lh-d*1.3)/2
+						var shape ui.Path
+						shape.MoveTo(x, y).LineTo(x+d, y).LineTo(x+d, y+d*1.3).LineTo(x+d/2, y+d).LineTo(x, y+d*1.3).Close()
+						p.FillPath(&shape, m.Color)
+					} else {
+						p.Fill(ui.Rect{X: r.X + 3, Y: ny + (lh-d)/2, W: d, H: d}, m.Color, d/2)
+					}
 				}
 			}
 			if style.bar.A > 0 {

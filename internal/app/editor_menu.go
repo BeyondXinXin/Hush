@@ -139,7 +139,7 @@ func (w *Workbench) editorContextMenuEntries(t *docTab) []menuEntry {
 
 	tabID := t.id
 	tabGroup := t.group
-	canMove := w.splitOpen || len(w.groupTabs(tabGroup)) > 1
+	canMove := w.isSplit() || len(w.groupTabs(tabGroup)) > 1
 	entries = append(entries,
 		menuEntry{Sep: true},
 		menuEntry{
@@ -149,6 +149,10 @@ func (w *Workbench) editorContextMenuEntries(t *docTab) []menuEntry {
 			Do:       func() { w.splitTab(tabID) },
 		},
 		menuEntry{
+			Icon: icons.SplitDown, Label: locales.ActionSplitDown(),
+			Do: func() { w.splitTabAt(tabID, splitDown) },
+		},
+		menuEntry{
 			Icon:     icons.ArrowRight,
 			Label:    splitLabelMoveOtherGroup(),
 			Shortcut: w.shortcut("editor.moveToOtherGroup").Text,
@@ -156,7 +160,7 @@ func (w *Workbench) editorContextMenuEntries(t *docTab) []menuEntry {
 			Do:       func() { w.moveTabToOtherGroup(tabID) },
 		},
 	)
-	if w.splitOpen {
+	if w.isSplit() {
 		entries = append(entries, menuEntry{
 			Icon:  icons.Close,
 			Label: splitLabelCloseGroup(),

@@ -16,18 +16,20 @@ const (
 // keymap does. Actions of features still to come say so.
 func (w *Workbench) commands() map[string]func() {
 	cmds := map[string]func(){
-		"window.fullScreen": w.toggleFullScreen,
-		"file.save":         w.saveActive,
-		actionSaveAs:        w.saveAsActive,
-		"file.saveAll":      w.saveAll,
-		"tab.close":         w.closeActive,
-		"file.new":          func() { w.newUntitled(w.activeGroup) },
-		"file.open":         w.chooseDocument,
-		actionWindowNew:     w.newWindow,
-		"folder.open":       w.chooseFolder,
-		"view.files":        func() { w.showView(viewFiles) },
-		"view.search":       w.focusSearch,
-		"panel.left":        func() { w.leftOpen = !w.leftOpen },
+		"window.fullScreen":    w.toggleFullScreen,
+		"file.save":            w.saveActive,
+		actionSaveAs:           w.saveAsActive,
+		"file.saveAll":         w.saveAll,
+		"tab.close":            w.closeActive,
+		"file.new":             func() { w.newUntitled(w.activeGroup) },
+		"file.open":            w.chooseDocument,
+		actionWindowNew:        w.newWindow,
+		"folder.open":          w.chooseFolder,
+		"view.files":           func() { w.pickView(viewFiles) },
+		"view.search":          func() { w.pickView(viewSearch) },
+		"bookmarks.toggle":     w.toggleBookmark,
+		"bookmarks.jumpToNext": w.nextBookmark,
+		"panel.left":           func() { w.leftOpen = !w.leftOpen },
 		"panel.bottom": func() {
 			w.bottomOpen = !w.bottomOpen
 			if !w.bottomOpen {
@@ -85,7 +87,16 @@ func (w *Workbench) run(action string) {
 
 // runEditor runs cmd in the editor of the active tab, if it shows one.
 func (w *Workbench) runEditor(cmd editor.Command) {
-	if t := w.activeTab(); t != nil && t.st != nil {
+	t := w.activeTab()
+	if t == nil {
+		return
+	}
+	if t.st != nil {
+		if (cmd == editor.Find || cmd == editor.FindReplace) && t.mdMode == mdModePreview {
+			w.setMarkdownMode(t, mdModeSplit)
+		}
 		t.st.Run(cmd)
+	} else if t.diff != nil && t.diff.st != nil && (cmd == editor.Find || cmd == editor.FindReplace || cmd == editor.FindNext || cmd == editor.FindPrevious) {
+		t.diff.st.Run(cmd)
 	}
 }

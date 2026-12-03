@@ -24,7 +24,7 @@ func setupSplitWorkbench(tabs ...*docTab) *Workbench {
 	w.nextID = maxID + 1
 	if len(tabs) > 0 {
 		w.activeGroup = tabs[0].group
-		w.groupActive[tabs[0].group] = tabs[0].id
+		w.groups[tabs[0].group].active = tabs[0].id
 		w.active = tabs[0].id
 	}
 	return w
@@ -37,7 +37,7 @@ func TestSplitTabSharesBufferAndSyncsEdits(t *testing.T) {
 
 	w.run("editor.split")
 
-	if !w.splitOpen {
+	if !w.isSplit() {
 		t.Fatal("expected splitOpen=true after editor.split")
 	}
 	if w.activeGroup != 1 {
@@ -49,8 +49,8 @@ func TestSplitTabSharesBufferAndSyncsEdits(t *testing.T) {
 		t.Fatalf("group counts = (%d, %d); want (1, 1)", len(g0), len(g1))
 	}
 	peer := g1[0]
-	if w.active != peer.id || w.groupActive[1] != peer.id || w.groupActive[0] != t1.id {
-		t.Fatalf("active invariants broken: active=%d groupActive=%v", w.active, w.groupActive)
+	if w.active != peer.id || w.activeTabIDIn(1) != peer.id || w.activeTabIDIn(0) != t1.id {
+		t.Fatalf("active invariants broken: active=%d groupActive=%v", w.active, w.groups)
 	}
 	if peer.st == nil || peer.st.Buffer != t1.st.Buffer {
 		t.Fatal("split peer must share *editor.Buffer with source tab")
@@ -77,12 +77,11 @@ func TestSplitTabSharesBufferAndSyncsEdits(t *testing.T) {
 		t.Fatal("both peer views should report dirty after shared buffer edit")
 	}
 
-	// Splitting the same file again into group 1 simply activates the existing peer.
+	// Each split creates a view with its own caret, even when another group already shows the file.
 	w.setActiveGroup(0)
 	w.splitTab(t1.id)
-	if len(w.groupTabs(1)) != 1 || w.active != peer.id || w.activeGroup != 1 {
-		t.Fatalf("re-splitting same file should activate existing peer: g1=%d active=%d activeGroup=%d",
-			len(w.groupTabs(1)), w.active, w.activeGroup)
+	if len(w.groups) != 3 || w.activeTab().st.Buffer != t1.st.Buffer || w.activeTab() == peer {
+		t.Fatal("splitting again should create a third view of the same document")
 	}
 }
 
@@ -93,12 +92,12 @@ func TestMoveTabAndAutoCollapseGroups(t *testing.T) {
 
 	// Move t2 from group 0 -> group 1 opens split.
 	w.moveTabToOtherGroup(t2.id)
-	if !w.splitOpen || t2.group != 1 || t1.group != 0 {
-		t.Fatalf("after move to other group: splitOpen=%v groups=(%d,%d)", w.splitOpen, t1.group, t2.group)
+	if !w.isSplit() || t2.group != 1 || t1.group != 0 {
+		t.Fatalf("after move to other group: splitOpen=%v groups=(%d,%d)", w.isSplit(), t1.group, t2.group)
 	}
-	if w.activeGroup != 1 || w.active != t2.id || w.groupActive[0] != t1.id || w.groupActive[1] != t2.id {
+	if w.activeGroup != 1 || w.active != t2.id || w.activeTabIDIn(0) != t1.id || w.activeTabIDIn(1) != t2.id {
 		t.Fatalf("unexpected active state after move: activeGroup=%d active=%d groupActive=%v",
-			w.activeGroup, w.active, w.groupActive)
+			w.activeGroup, w.active, w.groups)
 	}
 
 	// Focus other group toggles back and forth.
@@ -113,9 +112,9 @@ func TestMoveTabAndAutoCollapseGroups(t *testing.T) {
 
 	// Closing last tab in group 1 auto-collapses split back to group 0.
 	w.closeActive()
-	if w.splitOpen || w.activeGroup != 0 || w.active != t1.id || w.groupActive[1] != 0 {
+	if w.isSplit() || w.activeGroup != 0 || w.active != t1.id || w.activeTabIDIn(1) != 0 {
 		t.Fatalf("closing last tab in group 1 should collapse split: splitOpen=%v activeGroup=%d active=%d groupActive=%v",
-			w.splitOpen, w.activeGroup, w.active, w.groupActive)
+			w.isSplit(), w.activeGroup, w.active, w.groups)
 	}
 
 	// Re-split with a third tab in group 1, then close last tab in group 0:
@@ -123,22 +122,22 @@ func TestMoveTabAndAutoCollapseGroups(t *testing.T) {
 	t3 := makeEditorTab(3, "/tmp/proj/c.go", "package c\n")
 	t3.group = 1
 	w.tabs = append(w.tabs, t3)
-	w.splitOpen = true
-	w.groupActive[1] = t3.id
+	w.addGroup(0, splitRight)
+	w.groups[1].active = t3.id
 	w.setActiveGroup(0)
 	w.closeTabs([]int{t1.id})
-	if w.splitOpen {
+	if w.isSplit() {
 		t.Fatal("closing last tab in group 0 should collapse split")
 	}
-	if t3.group != 0 || w.activeGroup != 0 || w.active != t3.id || w.groupActive[0] != t3.id || w.groupActive[1] != 0 {
+	if t3.group != 0 || w.activeGroup != 0 || w.active != t3.id || w.activeTabIDIn(0) != t3.id || w.activeTabIDIn(1) != 0 {
 		t.Fatalf("group 1 should promote to group 0: t3.group=%d activeGroup=%d active=%d groupActive=%v",
-			t3.group, w.activeGroup, w.active, w.groupActive)
+			t3.group, w.activeGroup, w.active, w.groups)
 	}
 
 	// Moving the only tab when not split is a no-op.
 	w.moveTabToOtherGroup(t3.id)
-	if w.splitOpen || t3.group != 0 {
-		t.Fatalf("moving sole tab while unsplit should be a no-op: splitOpen=%v group=%d", w.splitOpen, t3.group)
+	if w.isSplit() || t3.group != 0 {
+		t.Fatalf("moving sole tab while unsplit should be a no-op: splitOpen=%v group=%d", w.isSplit(), t3.group)
 	}
 }
 
@@ -164,8 +163,8 @@ func TestDirtySharedBufferCloseAndSaveSync(t *testing.T) {
 	if w.confirm != nil {
 		t.Fatal("closing one view of a dirty shared buffer must not prompt while peer remains open")
 	}
-	if w.splitOpen || len(w.tabs) != 1 || w.tabs[0].id != t1.id {
-		t.Fatalf("expected only t1 remaining after closing peer, splitOpen=%v tabs=%d", w.splitOpen, len(w.tabs))
+	if w.isSplit() || len(w.tabs) != 1 || w.tabs[0].id != t1.id {
+		t.Fatalf("expected only t1 remaining after closing peer, splitOpen=%v tabs=%d", w.isSplit(), len(w.tabs))
 	}
 	if !t1.dirty() || t1.st.Buffer.String() != "package doc\n// unsaved\n" {
 		t.Fatalf("closing peer must preserve unsaved edits in remaining tab: dirty=%v text=%q", t1.dirty(), t1.st.Buffer.String())
@@ -207,7 +206,7 @@ func TestDirtySharedBufferCloseAndSaveSync(t *testing.T) {
 	}
 }
 
-func TestSplitContextAndMoreMenus(t *testing.T) {
+func TestSplitContextMenu(t *testing.T) {
 	t1 := makeEditorTab(1, "/tmp/proj/a.go", "package a\n")
 	t2 := makeEditorTab(2, "/tmp/proj/b.go", "package b\n")
 	w := setupSplitWorkbench(t1, t2)
@@ -231,19 +230,6 @@ func TestSplitContextAndMoreMenus(t *testing.T) {
 			hasSplit, hasMove, moveDisabled, hasCloseGroup)
 	}
 
-	// More menu unsplit: has Split Right enabled, no Close Group.
-	more := w.tabsMenuEntriesFor(0)
-	if len(more) == 0 || more[0].Label != splitLabelSplitRight() || more[0].Disabled {
-		t.Fatalf("unsplit more menu first entry = %+v; want enabled Split Right", more[0])
-	}
-	for _, e := range more {
-		if e.Label == splitLabelCloseGroup() {
-			t.Fatal("unsplit more menu should not include Close Group")
-		}
-	}
-
-	// Split t2 into group 1: both context menu and more menu now include Close Group,
-	// and Close Other Tabs in group 0 is scoped to group 0 only.
 	w.splitTab(t2.id)
 	t3 := makeEditorTab(3, "/tmp/proj/c.go", "package c\n")
 	t3.group = 1
@@ -260,39 +246,20 @@ func TestSplitContextAndMoreMenus(t *testing.T) {
 		t.Fatal("split context menu missing Close Group")
 	}
 
-	more1 := w.tabsMenuEntriesFor(1)
+	groupMenu := w.tabContextMenuEntries(t3.id)
 	foundCloseGroup = false
-	for _, e := range more1 {
+	for _, e := range groupMenu {
 		if e.Label == splitLabelCloseGroup() {
 			foundCloseGroup = true
 			e.Do()
 		}
 	}
 	if !foundCloseGroup {
-		t.Fatal("split more menu missing Close Group")
+		t.Fatal("split context menu missing Close Group")
 	}
-	if w.splitOpen || len(w.groupTabs(1)) != 0 || len(w.groupTabs(0)) != 2 {
+	if w.isSplit() || len(w.groupTabs(1)) != 0 || len(w.groupTabs(0)) != 2 {
 		t.Fatalf("Close Group on group 1 failed: splitOpen=%v g0=%d g1=%d",
-			w.splitOpen, len(w.groupTabs(0)), len(w.groupTabs(1)))
-	}
-}
-
-func TestSplitRatioClampingAndLayout(t *testing.T) {
-	if got := clampSplitRatio(0); got != 0.5 {
-		t.Errorf("clampSplitRatio(0) = %v; want 0.5", got)
-	}
-	if got := clampSplitRatio(1); got != 0.5 {
-		t.Errorf("clampSplitRatio(1) = %v; want 0.5", got)
-	}
-	if got := clampSplitRatio(0.05); got != 0.2 {
-		t.Errorf("clampSplitRatio(0.05) = %v; want 0.2", got)
-	}
-	if got := clampSplitRatio(0.95); got != 0.8 {
-		t.Errorf("clampSplitRatio(0.95) = %v; want 0.8", got)
-	}
-	spec := computeEditorSplitLayout(1000, 0.3)
-	if spec.leftW != 300 || spec.minW != 200 || spec.maxW != 800 || spec.resetW != 500 {
-		t.Fatalf("computeEditorSplitLayout(1000, 0.3) = %+v", spec)
+			w.isSplit(), len(w.groupTabs(0)), len(w.groupTabs(1)))
 	}
 }
 
@@ -339,8 +306,8 @@ func assertOpenFileToSideAndMoveDuplicate(t *testing.T, w *Workbench, t1 *docTab
 
 	// openFileToSide of already-open file shares buffer immediately without disk load.
 	w.openFileToSide(t1.path, false)
-	if !w.splitOpen || w.activeGroup != 1 || len(w.groupTabs(1)) != 1 {
-		t.Fatalf("openFileToSide failed: splitOpen=%v activeGroup=%d g1=%d", w.splitOpen, w.activeGroup, len(w.groupTabs(1)))
+	if !w.isSplit() || w.activeGroup != 1 || len(w.groupTabs(1)) != 1 {
+		t.Fatalf("openFileToSide failed: splitOpen=%v activeGroup=%d g1=%d", w.isSplit(), w.activeGroup, len(w.groupTabs(1)))
 	}
 	peer := w.groupTabs(1)[0]
 	if peer.st == nil || peer.st.Buffer != t1.st.Buffer {
@@ -368,7 +335,7 @@ func assertOpenFileToSideAndMoveDuplicate(t *testing.T, w *Workbench, t1 *docTab
 func TestOpenFileToSideKeepsWorkspaceScope(t *testing.T) {
 	w := setupSplitWorkbench(makeEditorTab(1, filepath.Join(t.TempDir(), "a.go"), "package a\n"))
 	w.openFileToSide(filepath.Join(t.TempDir(), "unopened.go"), false)
-	if w.splitOpen || len(w.tabs) != 1 {
+	if w.isSplit() || len(w.tabs) != 1 {
 		t.Fatal("an unopened path must not open without a workspace")
 	}
 

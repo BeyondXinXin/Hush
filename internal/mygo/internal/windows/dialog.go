@@ -229,7 +229,23 @@ const (
 	tdInformationIcon           = 0xFFFD
 	idCancel                    = 2
 	firstButtonID               = 100
+	tdnCreated                  = 0
+	tdmEnableButton             = 0x400 + 111
 )
+
+var taskDialogInit = sync.OnceValue(func() uintptr {
+	return syscall.NewCallback(func(hwnd uintptr, notification uint32, _, _, data uintptr) uintptr {
+		if notification == tdnCreated {
+			opts := (*platform.MessageBoxOptions)(native(data))
+			for _, i := range opts.DisabledIDs {
+				if i >= 0 && i < len(opts.Buttons) {
+					procSendMessageW.Call(hwnd, tdmEnableButton, uintptr(firstButtonID+i), 0)
+				}
+			}
+		}
+		return 0
+	})
+})
 
 // messageBox shows a task dialog, or a plain message box where task
 // dialogs are unavailable, and blocks until it is answered.
@@ -298,6 +314,13 @@ func (b *Backend) messageBox(owner uintptr, o *platform.MessageBoxOptions) platf
 	if verification != nil {
 		le.PutUint64(cfg[92:], uint64(uintptr(unsafe.Pointer(verification)))) // pszVerificationText
 	}
+	if len(o.DisabledIDs) > 0 {
+		var pinned runtime.Pinner
+		pinned.Pin(o)
+		defer pinned.Unpin()
+		le.PutUint64(cfg[140:], uint64(taskDialogInit()))           // pfCallback
+		le.PutUint64(cfg[148:], uint64(uintptr(unsafe.Pointer(o)))) // lpCallbackData
+	}
 
 	var pressed, radio int32
 	var checked int32
@@ -337,6 +360,9 @@ func legacyMessageBox(owner uintptr, o *platform.MessageBoxOptions, buttons []st
 	case 3:
 		style = mbYesNoCancel
 	}
+	if o.DefaultID > 0 && o.DefaultID < len(buttons) && o.DefaultID < 3 {
+		style |= uintptr(o.DefaultID) << 8 // MB_DEFBUTTON2 / MB_DEFBUTTON3
+	}
 	switch o.Type {
 	case "error":
 		style |= mbIconError
@@ -360,6 +386,9 @@ func legacyMessageBox(owner uintptr, o *platform.MessageBoxOptions, buttons []st
 		if len(buttons) >= 2 {
 			res.Response = len(buttons) - 1
 		}
+	}
+	if slices.Contains(o.DisabledIDs, res.Response) {
+		res.Response = o.CancelID
 	}
 	return res
 }

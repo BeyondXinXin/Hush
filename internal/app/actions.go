@@ -23,6 +23,8 @@ var actionNames = map[string]func() string{
 	"folder.open":               locales.ActionFolderOpen,
 	"view.files":                locales.ActionViewFiles,
 	"view.search":               locales.ActionViewSearch,
+	"bookmarks.toggle":          func() string { return "添加或取消书签" },
+	"bookmarks.jumpToNext":      func() string { return "下一个书签" },
 	"panel.left":                locales.ActionPanelLeft,
 	"panel.bottom":              locales.ActionPanelBottom,
 	"terminal.toggle":           locales.ActionTerminalToggle,

@@ -217,8 +217,9 @@ const (
 
 // GutterMark marks a line in the gutter.
 type GutterMark struct {
-	Line  int
-	Color ui.Color
+	Line     int
+	Color    ui.Color
+	Bookmark bool
 }
 
 // LineBackground fills lines First to Last, from 0, with Color. The lines

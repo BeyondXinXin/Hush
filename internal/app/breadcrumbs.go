@@ -55,7 +55,7 @@ func (w *Workbench) pathBarFor(c *ui.Context, p *theme.Palette, gi int) {
 		if w.ws != nil {
 			root = w.ws.Root()
 		}
-		saved := &w.tabGroup[gi].breadcrumbs
+		saved := &w.groups[gi].breadcrumbs
 		reveal := saved.file != file || saved.root != root
 		if reveal {
 			*saved = breadcrumbPath{file: file, root: root, paths: crumbPaths(file, root)}

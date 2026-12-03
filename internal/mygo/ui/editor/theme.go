@@ -26,9 +26,10 @@ type Theme struct {
 	MatchingBracket ui.Color
 	// Match highlights the matches of the find bar, CurrentMatch the one
 	// chosen; Occurrence other occurrences of the selected text.
-	Match        ui.Color
-	CurrentMatch ui.Color
-	Occurrence   ui.Color
+	Match              ui.Color
+	CurrentMatch       ui.Color
+	CurrentMatchBorder ui.Color
+	Occurrence         ui.Color
 	// IndentGuide draws the indent guides, ActiveIndentGuide the one
 	// around the caret; WrapGuide the guides at the columns the editor
 	// marks; Whitespace the dots and arrows of spaces and tabs shown.

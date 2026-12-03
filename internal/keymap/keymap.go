@@ -27,18 +27,33 @@ type Keymap struct {
 	warnings []Warning
 }
 
-// New compiles the default Save shortcut and the user's bindings in file order.
+var defaultBindings = []Binding{
+	{Action: "file.save", Keys: "ctrl+s"},
+	{Action: "view.files", Keys: "ctrl+o"},
+	{Action: "view.search", Keys: "ctrl+shift+f"},
+	{Action: "editor.find", Keys: "ctrl+f"},
+	{Action: "bookmarks.toggle", Keys: "ctrl+k ctrl+k", When: "editorFocus"},
+	{Action: "bookmarks.jumpToNext", Keys: "f2", When: "editorFocus"},
+	{Action: "terminal.toggle", Keys: "ctrl+`"},
+}
+
+// New compiles the defaults and the user's bindings in file order.
 func New(goos string, user []Binding) *Keymap {
-	save, _ := compileBinding(goos, Binding{Action: "file.save", Keys: "ctrl+s"})
-	k := &Keymap{bindings: []compiledBinding{save}}
-	overridesSave := false
+	k := &Keymap{}
+	var defaults []compiledBinding
+	for _, b := range defaultBindings {
+		entry, err := compileBinding(goos, b)
+		if err != nil {
+			panic(err)
+		}
+		defaults = append(defaults, entry)
+	}
 	for i, b := range user {
-		if b.Action == "-file.save" {
-			overridesSave = true
+		if action, remove := strings.CutPrefix(b.Action, "-"); remove {
+			defaults = slices.DeleteFunc(defaults, func(d compiledBinding) bool { return d.binding.Action == action })
 			continue
 		}
-		// Ignore old preset removals and bindings for retired commands.
-		if strings.HasPrefix(b.Action, "-") || strings.HasPrefix(b.Action, "omnibar.") || b.Action == "view.git" || b.Action == "git.commit" {
+		if strings.HasPrefix(b.Action, "omnibar.") || b.Action == "view.git" || b.Action == "git.commit" {
 			continue
 		}
 		entry, err := compileBinding(goos, b)
@@ -46,17 +61,14 @@ func New(goos string, user []Binding) *Keymap {
 			k.warnings = append(k.warnings, Warning{Index: i, Binding: b, Err: err})
 			continue
 		}
-		// A user can rebind Save, leave its key empty, or use Ctrl+S for another command.
-		if b.Action == save.binding.Action || (entry.when == "" && len(entry.chord) > 0 && entry.chord[0] == save.chord[0]) {
-			overridesSave = true
-		}
+		defaults = slices.DeleteFunc(defaults, func(d compiledBinding) bool {
+			return b.Action == d.binding.Action || (entry.when == "" && len(entry.chord) > 0 && entry.chord[0] == d.chord[0])
+		})
 		if len(entry.chord) > 0 {
 			k.bindings = append(k.bindings, entry)
 		}
 	}
-	if overridesSave {
-		k.bindings = k.bindings[1:]
-	}
+	k.bindings = append(defaults, k.bindings...)
 	return k
 }
 

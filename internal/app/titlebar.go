@@ -22,7 +22,7 @@ func (w *Workbench) titleBar(c *ui.Context, p *theme.Palette) {
 	})
 }
 
-// titleNavigation keeps the four panel controls in the title bar at every window width.
+// titleNavigation keeps the panel controls in the title bar at every window width.
 func (w *Workbench) titleNavigation(c *ui.Context) {
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(theme.Space4).Role(ui.RoleToolbar).Children(func() {
 		ui.Image(c.Key("logo"), icons.Logo).Size(theme.TitleLogoSize, theme.TitleLogoSize).
@@ -36,9 +36,13 @@ func (w *Workbench) titleNavigation(c *ui.Context) {
 			Size: Regular, On: w.leftOpen && w.view == viewSearch,
 		}.Build(c.Key("search")).OnClick(func() { w.pickView(viewSearch) })
 		IconButton{
+			Icon: icons.Bookmark, Label: "书签",
+			Size: Regular, On: w.leftOpen && w.view == viewBookmarks,
+		}.Build(c.Key("bookmarks")).OnClick(func() { w.pickView(viewBookmarks) })
+		IconButton{
 			Icon: icons.Terminal, Label: locales.NavigationConsole(), Keys: w.shortcut("terminal.toggle"),
 			Size: Regular, On: w.bottomOpen && w.section == sectionTerminal,
-		}.Build(c.Key("console")).OnClick(w.toggleTerminalButton)
+		}.Build(c.Key("console")).OnClick(w.toggleTerminal)
 		tab := w.activeTab()
 		IconButton{
 			Icon: icons.Settings, Label: locales.NavigationSettings(), Keys: w.shortcut("settings.open"),

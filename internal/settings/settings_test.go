@@ -20,6 +20,7 @@ func TestDefaultsAndKeys(t *testing.T) {
 		`files.exclude=["**/.git","**/.svn","**/.hg","**/.jj","**/.DS_Store","**/Thumbs.db"]`, `search.exclude=["**/node_modules","**/bower_components","**/*.code-search"]`,
 		`search.useIgnoreFiles=true`, `terminal.shell="cmd"`,
 		`terminal.fontSize=14`, `terminal.env={}`, `lsp.servers={}`, `lsp.enabled=true`,
+		`update.autoInstall=true`,
 	}
 	enums := map[string][]string{
 		"editor.selectionMode":    {"line", "column"},

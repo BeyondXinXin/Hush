@@ -186,15 +186,8 @@ func (w *Workbench) installAudioPreview(t *docTab, a mediaAudio) {
 }
 
 func (w *Workbench) syncMediaVisibility() {
-	var visible [2]*docTab
-	if !w.bottomOpen || !w.bottomMax {
-		visible[0] = w.activeTabIn(0)
-		if w.splitOpen {
-			visible[1] = w.activeTabIn(1)
-		}
-	}
 	for _, t := range w.tabs {
-		t.media.setVisible(t == visible[0] || t == visible[1])
+		t.media.setVisible((!w.bottomOpen || !w.bottomMax) && w.groups[t.group] != nil && w.groups[t.group].active == t.id)
 	}
 }
 

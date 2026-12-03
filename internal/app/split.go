@@ -13,14 +13,11 @@ import (
 	"github.com/BeyondXinXin/Hush/locales"
 )
 
-const (
-	splitRatioDefault float32 = 0.5
-	splitRatioMin     float32 = 0.2
-	splitRatioMax     float32 = 0.8
-)
-
 // tabGroupUI holds per-group tab bar UI state for one editor group.
 type tabGroupUI struct {
+	active            int
+	pane              ui.Handle
+	focused           bool
 	tabScroll         ui.ScrollState
 	tabRevealID       int
 	tabLastActive     int
@@ -32,43 +29,6 @@ type tabGroupUI struct {
 func splitLabelSplitRight() string     { return locales.ActionSplitRight() }
 func splitLabelMoveOtherGroup() string { return locales.ActionMoveToOtherGroup() }
 func splitLabelCloseGroup() string     { return locales.ActionCloseGroup() }
-func splitLabelResizeEditors() string  { return locales.ResizeSplitEditors() }
-
-// clampSplitRatio normalizes a split ratio into [splitRatioMin, splitRatioMax],
-// falling back to splitRatioDefault for non-positive or >= 1 values.
-func clampSplitRatio(r float32) float32 {
-	if r <= 0 || r >= 1 {
-		return splitRatioDefault
-	}
-	return max(splitRatioMin, min(r, splitRatioMax))
-}
-
-// editorSplitSpec describes the pixel metrics for the two-group horizontal split.
-type editorSplitSpec struct {
-	leftW  float32
-	minW   float32
-	maxW   float32
-	resetW float32
-}
-
-// computeEditorSplitLayout converts total center width and splitRatio into pixel
-// widths for Splitter clamping and reset.
-func computeEditorSplitLayout(availW, ratio float32) editorSplitSpec {
-	ratio = clampSplitRatio(ratio)
-	if availW <= 0 {
-		return editorSplitSpec{}
-	}
-	minW := availW * splitRatioMin
-	maxW := availW * splitRatioMax
-	resetW := availW * splitRatioDefault
-	leftW := max(minW, min(availW*ratio, maxW))
-	return editorSplitSpec{
-		leftW:  leftW,
-		minW:   minW,
-		maxW:   maxW,
-		resetW: resetW,
-	}
-}
 
 // groupTabs returns all tabs belonging to editor group gi in slice order.
 func (w *Workbench) groupTabs(gi int) []*docTab {
@@ -118,126 +78,77 @@ func (w *Workbench) tabForPathInGroup(path string, gi int) *docTab {
 
 // activeTabIDIn returns the active tab ID in editor group gi, or 0 for none.
 func (w *Workbench) activeTabIDIn(gi int) int {
-	if gi < 0 || gi > 1 {
+	group := w.groups[gi]
+	if group == nil {
 		return 0
 	}
-	if id := w.groupActive[gi]; id != 0 {
-		if t := w.tab(id); t != nil && t.group == gi {
-			return id
-		}
+	if t := w.tab(group.active); t != nil && t.group == gi {
+		return t.id
 	}
-	if gi == w.activeGroup && w.active != 0 {
-		if t := w.tab(w.active); t != nil && t.group == gi {
-			return t.id
-		}
+	if t := w.tab(w.active); t != nil && t.group == gi {
+		return t.id
 	}
 	return 0
 }
 
-// activeTabIn returns the active tab in editor group gi, or nil.
-func (w *Workbench) activeTabIn(gi int) *docTab {
-	return w.tab(w.activeTabIDIn(gi))
-}
+func (w *Workbench) activeTabIn(gi int) *docTab { return w.tab(w.activeTabIDIn(gi)) }
 
-// setActiveGroup switches focus to editor group gi and synchronizes w.active.
 func (w *Workbench) setActiveGroup(gi int) {
-	if gi < 0 || gi > 1 {
-		return
-	}
-	if gi == 1 && !w.splitOpen {
-		return
-	}
-	w.activeGroup = gi
-	if id := w.activeTabIDIn(gi); id != 0 {
-		w.groupActive[gi] = id
-		w.active = id
-		return
-	}
-	if gt := w.groupTabs(gi); len(gt) > 0 {
-		w.groupActive[gi] = gt[0].id
-		w.active = gt[0].id
-		return
-	}
-	w.groupActive[gi] = 0
-	w.active = 0
-}
-
-// syncGroupState reconciles groupActive/activeGroup if external code updated
-// w.active directly.
-func (w *Workbench) syncGroupState() {
-	if t := w.tab(w.active); t != nil {
-		if t.group != 0 && t.group != 1 {
-			t.group = 0
+	if group := w.groups[gi]; group != nil {
+		id := w.activeTabIDIn(gi)
+		if id == 0 {
+			if tabs := w.groupTabs(gi); len(tabs) > 0 {
+				id = tabs[0].id
+			}
 		}
-		if t.group == 1 && !w.splitOpen {
-			t.group = 0
-		}
-		if w.activeGroup != t.group || w.groupActive[t.group] != t.id {
-			w.activeGroup = t.group
-			w.groupActive[t.group] = t.id
-		}
+		group.active, w.activeGroup, w.active = id, gi, id
 	}
 }
 
-// reconcileGroups enforces the split-editor invariants:
-//   - Group 1 becoming empty collapses split mode back to Group 0.
-//   - Group 0 becoming empty while Group 1 has tabs promotes Group 1 to Group 0
-//     and collapses split mode.
-//   - Each non-empty group has a valid groupActive[gi].
-//   - w.active == w.groupActive[w.activeGroup].
+// Remove empty leaves and their divider while retaining each surviving group's tabs and UI state.
 func (w *Workbench) reconcileGroups() {
-	for _, t := range w.tabs {
-		if t.group != 0 && t.group != 1 {
-			t.group = 0
-		}
-	}
-	g0 := w.groupTabs(0)
-	g1 := w.groupTabs(1)
-
-	switch {
-	case len(g1) == 0:
-		w.splitOpen = false
-		w.activeGroup = 0
-		w.groupActive[1] = 0
-		w.tabGroup[1] = tabGroupUI{}
-	case len(g0) == 0:
-		for _, t := range g1 {
-			t.group = 0
-		}
-		w.groupActive[0] = w.groupActive[1]
-		w.groupActive[1] = 0
-		w.splitOpen = false
-		w.activeGroup = 0
-		w.tabGroup[0] = w.tabGroup[1]
-		w.tabGroup[1] = tabGroupUI{}
-		g0 = g1
-		g1 = nil
-	default:
-		w.splitOpen = true
-	}
-
-	groups := [2][]*docTab{g0, g1}
-	for gi := range 2 {
-		gt := groups[gi]
-		if len(gt) == 0 {
-			w.groupActive[gi] = 0
+	order := w.layout.ordered(nil)
+	for gi, group := range w.groups {
+		if t := w.tab(group.active); t != nil && t.group == gi {
 			continue
 		}
-		if t := w.tab(w.groupActive[gi]); t == nil || t.group != gi {
-			if gi == w.activeGroup {
-				if at := w.tab(w.active); at != nil && at.group == gi {
-					w.groupActive[gi] = at.id
-					continue
-				}
-			}
-			w.groupActive[gi] = gt[0].id
+		if tabs := w.groupTabs(gi); len(tabs) > 0 {
+			group.active = tabs[0].id
+		} else {
+			delete(w.groups, gi)
 		}
 	}
-
-	if !w.splitOpen || w.activeGroup < 0 || w.activeGroup > 1 {
-		w.activeGroup = 0
+	root := w.layout.prune(w.groups)
+	if root == nil {
+		w.layout = editorLayout{}
+		w.groups[0] = &tabGroupUI{}
+	} else {
+		w.layout = *root
 	}
-	w.active = w.groupActive[w.activeGroup]
+	if !w.isSplit() && w.layout.group != 0 {
+		old := w.layout.group
+		w.groups[0] = w.groups[old]
+		delete(w.groups, old)
+		for _, t := range w.tabs {
+			t.group = 0
+		}
+		w.layout.group = 0
+	}
+	if w.groups[w.activeGroup] == nil {
+		previous := slices.Index(order, w.activeGroup)
+		w.activeGroup = 0
+		for offset := 1; offset <= len(order); offset++ {
+			gi := order[(previous+offset)%len(order)]
+			if w.groups[gi] != nil {
+				w.activeGroup = gi
+				break
+			}
+		}
+	}
+	if w.focusGroupPending != 0 && w.groups[w.focusGroupPending-1] == nil {
+		w.focusGroupPending = w.activeGroup + 1
+	}
+	w.setActiveGroup(w.activeGroup)
 }
 
 // peerTabs returns all other tabs in w.tabs that represent the same file path
@@ -442,26 +353,17 @@ func (w *Workbench) sameTabInGroup(src *docTab, group int) *docTab {
 	return nil
 }
 
-// splitTab opens tab id in the opposite editor group, opening split mode if
-// closed, sharing *editor.Buffer for text files, and activating the other group.
-func (w *Workbench) splitTab(id int) {
+// splitTab opens a new view beside its source, with an independent caret and shared edits.
+func (w *Workbench) splitTab(id int) { w.splitTabAt(id, splitRight) }
+
+func (w *Workbench) splitTabAt(id int, direction splitDirection) {
 	src := w.tab(id)
 	if src == nil {
 		return
 	}
-	dst := 1 - src.group
-	w.bottomMax = false
 	w.nav.Visit(w.place())
-	w.splitOpen = true
-
-	if existing := w.sameTabInGroup(src, dst); existing != nil {
-		w.activeGroup = dst
-		w.groupActive[dst] = existing.id
-		w.active = existing.id
-		w.tabGroup[dst].tabRevealID = existing.id
-		w.focusGroupPending = dst + 1
-		return
-	}
+	dst := w.addGroup(src.group, direction)
+	w.bottomMax = false
 
 	nt := &docTab{id: w.nextID, group: dst, path: src.path, preview: false}
 	w.nextID++
@@ -470,9 +372,9 @@ func (w *Workbench) splitTab(id int) {
 	w.populatePeerTab(nt, src)
 
 	w.activeGroup = dst
-	w.groupActive[dst] = nt.id
+	w.groups[dst].active = nt.id
 	w.active = nt.id
-	w.tabGroup[dst].tabRevealID = nt.id
+	w.groups[dst].tabRevealID = nt.id
 	w.focusGroupPending = dst + 1
 }
 
@@ -484,10 +386,6 @@ func (w *Workbench) openFileToSide(path string, preview bool) {
 	if tab == nil || tab.path != path {
 		tab = w.tabFor(path)
 	}
-	if tab != nil && tab.group == w.activeGroup && !preview {
-		w.splitTab(tab.id)
-		return
-	}
 	access := workspaceDocument
 	if tab != nil {
 		access = tab.access
@@ -496,9 +394,12 @@ func (w *Workbench) openFileToSide(path string, preview bool) {
 }
 
 func (w *Workbench) openDocumentToSide(path string, preview bool, access documentAccess) {
-	dst := 0
+	if access == workspaceDocument && w.ws == nil {
+		return
+	}
+	dst := w.activeGroup
 	if len(w.tabs) != 0 {
-		dst = 1 - w.activeGroup
+		dst = w.sideGroup(dst)
 	}
 	if tab := w.openDocument(path, preview, dst, access); tab != nil {
 		w.focusGroupPending = tab.group + 1
@@ -520,57 +421,58 @@ func (w *Workbench) moveTabToOtherGroup(id int) {
 	if t == nil {
 		return
 	}
-	srcGroup := t.group
-	srcTabs := w.groupTabs(srcGroup)
-	if !w.splitOpen && len(srcTabs) <= 1 {
+	if !w.isSplit() && len(w.groupTabs(t.group)) < 2 {
 		return
 	}
-	dstGroup := 1 - srcGroup
-	w.bottomMax = false
+	w.moveTabToGroup(t, w.sideGroup(t.group))
+}
 
+func (w *Workbench) moveTabToGroup(t *docTab, dstGroup int) *docTab {
+	if t.group == dstGroup {
+		w.activate(t.id, true)
+		return t
+	}
+	srcGroup := t.group
+	w.bottomMax = false
 	if existing := w.sameTabInGroup(t, dstGroup); existing != nil {
 		if !t.preview {
 			existing.preview = false
 		}
 		w.activeGroup = dstGroup
-		w.groupActive[dstGroup] = existing.id
+		w.groups[dstGroup].active = existing.id
 		w.active = existing.id
-		w.dropTabs([]int{t.id})
+		w.closeTabs([]int{t.id})
 		if w.hasTab(existing) {
 			w.activate(existing.id, false)
-			w.tabGroup[existing.group].tabRevealID = existing.id
+			w.groups[existing.group].tabRevealID = existing.id
 			w.focusGroupPending = existing.group + 1
 		}
-		return
+		return existing
 	}
 
+	srcTabs := w.groupTabs(srcGroup)
 	srcIdx := slices.Index(srcTabs, t)
 	t.group = dstGroup
-	w.splitOpen = true
-
-	if w.groupActive[srcGroup] == t.id {
-		rem := w.groupTabs(srcGroup)
-		if len(rem) > 0 {
-			w.groupActive[srcGroup] = rem[min(max(srcIdx, 0), len(rem)-1)].id
-		} else {
-			w.groupActive[srcGroup] = 0
+	if w.groups[srcGroup].active == t.id {
+		w.groups[srcGroup].active = 0
+		if others := w.groupTabs(srcGroup); len(others) > 0 {
+			w.groups[srcGroup].active = others[min(srcIdx, len(others)-1)].id
 		}
 	}
-
-	w.activeGroup = dstGroup
-	w.groupActive[dstGroup] = t.id
-	w.active = t.id
+	w.groups[dstGroup].active = t.id
+	w.activeGroup, w.active = dstGroup, t.id
 	w.reconcileGroups()
-	w.tabGroup[w.activeGroup].tabRevealID = t.id
-	w.focusGroupPending = w.activeGroup + 1
+	w.groups[t.group].tabRevealID = t.id
+	w.focusGroupPending = t.group + 1
+	return t
 }
 
 // focusOtherGroup switches active focus to the other editor group when split.
 func (w *Workbench) focusOtherGroup() {
-	if !w.splitOpen {
+	if !w.isSplit() {
 		return
 	}
-	other := 1 - w.activeGroup
+	other := w.sideGroup(w.activeGroup)
 	w.setActiveGroup(other)
 	w.focusGroupPending = other + 1
 }
@@ -587,21 +489,22 @@ func (w *Workbench) closeGroup(gi int) {
 }
 
 // editorGroupPane renders one group's tabs, breadcrumbs and editor.
-func (w *Workbench) editorGroupPane(c *ui.Context, p *theme.Palette, gi int, width float32, grow bool) {
+func (w *Workbench) editorGroupPane(c *ui.Context, p *theme.Palette, gi int) {
+	group := w.groups[gi]
+	if group == nil {
+		return
+	}
 	gs := strconv.Itoa(gi)
 	maxed := w.bottomOpen && w.bottomMax
-	pane := ui.Column(c.Key("editor-group-" + gs)).Bind(&w.paneHandles[gi]).
+	pane := ui.Column(c.Key("editor-group-" + gs)).Bind(&group.pane).
 		MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Background(p.Base)
-	switch {
-	case !w.splitOpen && maxed:
+	if maxed {
 		pane.Shrink(0)
-	case grow:
+	} else {
 		pane.Grow(1)
-	default:
-		pane.Width(width).Shrink(0)
 	}
 	pane.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputPointerDown && w.splitOpen && w.activeGroup != gi {
+		if ev.Kind == ui.InputPointerDown && w.isSplit() && w.activeGroup != gi {
 			w.setActiveGroup(gi)
 		}
 		return false
@@ -610,85 +513,32 @@ func (w *Workbench) editorGroupPane(c *ui.Context, p *theme.Palette, gi int, wid
 		w.tabBarFor(c, p, gi)
 		w.pathBarFor(c, p, gi)
 		if !maxed {
-			area := ui.Column(c.Key("editor-pane-" + gs)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).
-				Children(func() { w.editorAreaFor(c, p, gi) })
-			if !w.splitOpen || gi == w.activeGroup {
+			area := ui.Column(c.Key("editor-pane-" + gs)).Grow(1).MinHeight(0).AlignItems(ui.Stretch)
+			area.Children(func() { w.editorAreaFor(c, p, gi) })
+			w.editorDropTarget(c, p, area, gi, dropBody, 0)
+			if gi == w.activeGroup {
 				w.defPickerView(c, p, area)
 			}
 		}
 	})
 }
 
-// editorSplitArea renders either single group 0 or side-by-side Group 0 +
-// draggable vertical Splitter + Group 1 when w.splitOpen is true.
 func (w *Workbench) editorSplitArea(c *ui.Context, p *theme.Palette) {
-	w.syncGroupState()
-	w.syncMediaVisibility()
-	if !w.splitOpen {
-		w.paneFocused[0], w.paneFocused[1] = false, false
-		w.editorGroupPane(c, p, 0, 0, true)
-		return
+	if t := w.activeTab(); t != nil {
+		w.activeGroup, w.groups[t.group].active = t.group, t.id
 	}
-
-	// Track keyboard focus transitions into either split pane so clicking or
-	// tabbing into an inactive pane activates that group automatically.
-	for gi := range 2 {
-		focused := w.paneHandles[gi].FocusWithin(c)
-		if focused && !w.paneFocused[gi] && w.activeGroup != gi {
+	w.syncMediaVisibility()
+	for gi, group := range w.groups {
+		focused := group.pane.FocusWithin(c)
+		if focused && !group.focused && w.focusGroupPending == 0 {
 			w.setActiveGroup(gi)
 		}
-		w.paneFocused[gi] = focused
+		group.focused = focused
 	}
-
-	w.splitRatio = clampSplitRatio(w.splitRatio)
-	availW := w.splitArea.Bounds(c).W
-	if availW > 0 {
-		w.splitCenterWidth = availW
-	} else {
-		// Before the split container commits its first bounds, estimate width
-		// from window size and request one follow-up frame to snap cleanly.
-		winW, _ := c.Size()
-		est := winW
-		if w.leftOpen {
-			est -= w.leftWidth
-		}
-		if est > 0 {
-			availW = est
-		}
-		if !w.splitInit {
-			w.splitInit = true
-			c.Services().Invalidate()
-		}
+	w.renderEditorLayout(c, p, &w.layout)
+	if d := w.pendingDrop; d != nil {
+		w.pendingDrop = nil
+		w.applyEditorDrop(*d)
+		c.Invalidate()
 	}
-
-	spec := computeEditorSplitLayout(availW, w.splitRatio)
-	row := ui.Row(c.Key("editor-split-area")).Bind(&w.splitArea).MinWidth(0).MinHeight(0).
-		AlignItems(ui.Stretch)
-	if w.bottomOpen && w.bottomMax {
-		row.Shrink(0)
-	} else {
-		row.Grow(1)
-	}
-	row.Children(func() {
-		if spec.leftW > 0 {
-			w.splitLeftPx = spec.leftW
-			split := Splitter{
-				Value: &w.splitLeftPx,
-				Min:   spec.minW,
-				Max:   spec.maxW,
-				Reset: spec.resetW,
-				Label: splitLabelResizeEditors(),
-			}
-			w.editorGroupPane(c, p, 0, split.Size(), false)
-			split.Build(c.Key("split-editors"))
-			if availW > 0 {
-				w.splitRatio = clampSplitRatio(w.splitLeftPx / availW)
-			}
-			w.editorGroupPane(c, p, 1, 0, true)
-		} else {
-			w.editorGroupPane(c, p, 0, 0, true)
-			ui.Box(c).Width(theme.Hairline).Shrink(0).Background(p.Line)
-			w.editorGroupPane(c, p, 1, 0, true)
-		}
-	})
 }

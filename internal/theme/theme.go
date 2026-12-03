@@ -21,6 +21,7 @@ type Palette struct {
 	// placeholders, idle icons).
 	Text, Text2, Text3                    ui.Color
 	TabText, TabIndicator, BreadcrumbText ui.Color
+	TreeSelection                         ui.Color
 	// Hover is the translucent gray behind what the pointer is over.
 	Hover ui.Color
 	// Select is the translucent accent behind selected rows and text.
@@ -70,6 +71,7 @@ var oneDarkPro = Palette{
 	TabText:        ui.Hex("#d7dae0"),
 	TabIndicator:   ui.Hex("#b4b4b4"),
 	BreadcrumbText: ui.Hex("#abacad"),
+	TreeSelection:  ui.Hex("#323842"),
 	Hover:          ui.Hex("#2c313a"),
 	Select:         ui.Hex("#67769660"),
 	CurLine:        ui.Hex("#2c313c"),
@@ -200,7 +202,7 @@ const (
 
 	// A tree row: the inset before its first level, each level's indent,
 	// the chevron's box and where the guide of a level runs in it.
-	TreeInset   float32 = 6
+	TreeInset   float32 = 12
 	TreeIndent  float32 = 18
 	TreeChevron float32 = 14
 	TreeGuideX  float32 = 7

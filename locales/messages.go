@@ -196,16 +196,8 @@ func ActionGoForward() string {
 	return Catalog.Format("zh-Hans", "actionGoForward", nil)
 }
 
-func ActionSplitEditor() string {
-	return Catalog.Format("zh-Hans", "actionSplitEditor", nil)
-}
-
 func ActionFind() string {
 	return Catalog.Format("zh-Hans", "actionFind", nil)
-}
-
-func ActionWordWrap() string {
-	return Catalog.Format("zh-Hans", "actionWordWrap", nil)
 }
 
 func ActionToggleLeftPanel() string {
@@ -544,8 +536,8 @@ func SaveFailed(name string, error string) string {
 	return Catalog.Format("zh-Hans", "saveFailed", map[string]any{"name": name, "error": error})
 }
 
-func ConfirmCloseLabel() string {
-	return Catalog.Format("zh-Hans", "confirmCloseLabel", nil)
+func SavePromptFailed(reason string) string {
+	return Catalog.Format("zh-Hans", "savePromptFailed", map[string]any{"error": reason})
 }
 
 func ConfirmCloseOne(name string) string {
@@ -554,6 +546,10 @@ func ConfirmCloseOne(name string) string {
 
 func ConfirmCloseMany(count int) string {
 	return Catalog.Format("zh-Hans", "confirmCloseMany", map[string]any{"count": count})
+}
+
+func ConfirmCloseRemaining(count int) string {
+	return Catalog.Format("zh-Hans", "confirmCloseRemaining", map[string]any{"count": count})
 }
 
 func ConfirmCloseHint() string {
@@ -1552,6 +1548,9 @@ func EditorMenuUnfoldAll() string {
 	return Catalog.Format("zh-Hans", "editorMenuUnfoldAll", nil)
 }
 
+func ActionSplitDown() string    { return Catalog.Format("zh-Hans", "actionSplitDown", nil) }
+func SplitDirectionHint() string { return Catalog.Format("zh-Hans", "splitDirectionHint", nil) }
+
 func ActionSplitRight() string {
 	return Catalog.Format("zh-Hans", "actionSplitRight", nil)
 }
@@ -1566,10 +1565,6 @@ func ActionFocusOtherGroup() string {
 
 func ActionCloseGroup() string {
 	return Catalog.Format("zh-Hans", "actionCloseGroup", nil)
-}
-
-func ResizeSplitEditors() string {
-	return Catalog.Format("zh-Hans", "resizeSplitEditors", nil)
 }
 
 func MenuActionRedo() string {
@@ -1604,12 +1599,16 @@ func SettingsAboutDescription() string {
 	return Catalog.Format("zh-Hans", "settingsAboutDescription", nil)
 }
 
-func SettingsReportIssue() string {
-	return Catalog.Format("zh-Hans", "settingsReportIssue", nil)
+func SettingsCheckUpdates() string {
+	return Catalog.Format("zh-Hans", "settingsCheckUpdates", nil)
 }
 
-func SettingsLicense() string {
-	return Catalog.Format("zh-Hans", "settingsLicense", nil)
+func SettingAutoUpdate() string {
+	return Catalog.Format("zh-Hans", "settingAutoUpdate", nil)
+}
+
+func SettingAutoUpdateHint() string {
+	return Catalog.Format("zh-Hans", "settingAutoUpdateHint", nil)
 }
 
 func SettingEditorSelectionMode() string {

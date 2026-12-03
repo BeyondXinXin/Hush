@@ -3,11 +3,48 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BeyondXinXin/Hush/internal/document"
+	"github.com/BeyondXinXin/Hush/internal/mygo"
 	"github.com/BeyondXinXin/Hush/internal/workspace"
 )
+
+func TestNativeSavePromptPreservesDirtyViewsOnCancel(t *testing.T) {
+	a := makeEditorTab(1, "go.mod", "original")
+	b := makeEditorTab(2, "go.sum", "original")
+	w := setupSplitWorkbench(a, b)
+	t.Cleanup(w.shutdown)
+	a.st.Buffer.Set("edited module")
+	b.st.Buffer.Set("edited checksums")
+	w.closeTabs(w.tabIDs())
+	prompt := w.savePrompt(w.confirm)
+	if prompt.Type != mygo.MessageWarning || prompt.DefaultButton != closeSave || prompt.CancelButton != closeCancel ||
+		len(prompt.DisabledButtons) != 0 || !strings.HasPrefix(prompt.Detail, "go.mod\ngo.sum\n\n") ||
+		!slices.Equal(prompt.Buttons, []string{"全部保存(&S)", "不保存(&N)", "取消"}) {
+		t.Fatalf("unexpected multiple-file prompt: %+v", prompt)
+	}
+	w.answerSavePrompt(w.confirm, closeCancel)
+	if w.pendingClose() != nil || !a.dirty() || !b.dirty() || len(w.tabs) != 2 {
+		t.Fatal("cancel must leave both edited files open")
+	}
+	w.closeTabs([]int{a.id})
+	a.conflict = true // An external file change arrived during the native modal loop.
+	w.answerSavePrompt(w.confirm, closeSave)
+	if w.confirm == nil || a.saving {
+		t.Fatal("Save must recheck conflicts before writing")
+	}
+	prompt = w.savePrompt(w.confirm)
+	if prompt.DefaultButton != closeCancel || !slices.Equal(prompt.DisabledButtons, []int{closeSave}) {
+		t.Fatal("Save must recheck conflicts before writing")
+	}
+	w.answerSavePrompt(w.confirm, closeDiscard)
+	if w.hasTab(a) || !w.hasTab(b) || b.st.Buffer.String() != "edited checksums" {
+		t.Fatal("discard must only close the requested document")
+	}
+}
 
 func TestSaveAndCloseRechecksAllRequestedTabs(t *testing.T) {
 	a := makeEditorTab(1, "a", "original a")

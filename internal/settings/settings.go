@@ -15,6 +15,7 @@ const (
 
 // Settings is a mutable snapshot for use by one goroutine unless callers synchronize shared access.
 type Settings struct {
+	AutoUpdate             bool
 	EditorFontSize         float32
 	EditorFontFamily       string
 	EditorTabSize          int
@@ -47,6 +48,7 @@ type Settings struct {
 // Defaults returns a fresh snapshot with the application's default settings.
 func Defaults() Settings {
 	return Settings{
+		AutoUpdate:             true,
 		EditorFontSize:         DefaultEditorFontSize,
 		EditorTabSize:          4,
 		EditorInsertSpaces:     true,

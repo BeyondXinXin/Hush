@@ -43,8 +43,16 @@ func TestDefaultSaveAndUserBinding(t *testing.T) {
 	t.Cleanup(w.shutdown)
 	w.opts.UserData = dir
 	w.rebuildKeymap()
-	if len(w.keys.Bindings()) != 1 || w.shortcut("file.save").Text != "Ctrl+S" {
-		t.Fatalf("fresh profile bindings = %v, want only Ctrl+S to save", w.keys.Bindings())
+	want := map[string]string{"file.save": "Ctrl+S", "view.files": "Ctrl+O", "view.search": "Ctrl+Shift+F", "editor.find": "Ctrl+F", "terminal.toggle": "Ctrl+`"}
+	want["bookmarks.toggle"] = "Ctrl+K Ctrl+K"
+	want["bookmarks.jumpToNext"] = "F2"
+	if len(w.keys.Bindings()) != len(want) {
+		t.Fatalf("unexpected default bindings: %v", w.keys.Bindings())
+	}
+	for action, keys := range want {
+		if got := w.shortcut(action).Text; got != keys {
+			t.Fatalf("%s = %s, want %s", action, got, keys)
+		}
 	}
 	tab.path = filepath.Join(dir, "main.go")
 	var err error

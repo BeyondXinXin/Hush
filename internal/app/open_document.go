@@ -16,8 +16,8 @@ func (w *Workbench) newUntitled(group int) {
 		!w.ensureStandaloneDrafts(func() { w.newUntitled(group) }, nil) {
 		return
 	}
-	if !w.splitOpen {
-		group = 0
+	if w.groups[group] == nil {
+		group = w.activeGroup
 	}
 	w.lastUntitled++
 	t := &docTab{id: w.nextID, group: group, access: standaloneDocument, untitled: w.lastUntitled}

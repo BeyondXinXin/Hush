@@ -94,6 +94,8 @@ type MessageOptions struct {
 	Detail string
 	// Buttons defaults to a single "OK" button.
 	Buttons []string
+	// DisabledButtons lists button indexes that are visible but unavailable.
+	DisabledButtons []int
 	// DefaultButton is the index of the button activated with Enter, or -1
 	// for none (macOS only). Windows uses the first button for -1;
 	// GTK gives Enter to the focused control.
@@ -269,6 +271,7 @@ func (DialogModule) Message(opts MessageOptions) (MessageResult, error) {
 		Message:         opts.Message,
 		Detail:          opts.Detail,
 		Buttons:         buttons,
+		DisabledIDs:     opts.DisabledButtons,
 		DefaultID:       opts.DefaultButton,
 		CancelID:        cancel,
 		DestructiveIDs:  opts.DestructiveButtons,

@@ -74,8 +74,9 @@ type fileTree struct {
 	watched  string
 	edit     *treeEdit
 	changing map[string]bool
-	// reveal is an entry to choose and scroll to once its row shows.
-	reveal string
+	// reveal is the relative path waiting for its directory listings.
+	// followed is the last editor path, so browsing the tree keeps its selection.
+	reveal, followed string
 	// spring is the folder a drag rests over, since springAt; springSeen
 	// tells that a drag was over it in this frame.
 	spring     string
@@ -93,7 +94,7 @@ func (t *fileTree) forgetAll() {
 	t.reset()
 	t.state.Open.Clear()
 	t.state.List.ScrollTo(0, ui.Start)
-	t.reveal, t.spring, t.springSeen, t.doubled = "", "", false, false
+	t.spring, t.springSeen, t.doubled = "", false, false
 	t.springAt = time.Time{}
 }
 
@@ -109,6 +110,7 @@ func (t *fileTree) reset() {
 	t.watched = ""
 	t.edit = nil
 	t.selected = -1
+	t.reveal, t.followed = "", ""
 	t.gen++
 }
 
@@ -205,6 +207,7 @@ func (w *Workbench) listDir(dir string) {
 // selectRoot clears any child selection so creation actions target the
 // workspace root directory.
 func (t *fileTree) selectRoot() {
+	t.reveal = ""
 	t.selected = -1
 	t.state.List.Choose(-1)
 }
@@ -240,6 +243,15 @@ func (w *Workbench) filesView(c *ui.Context, p *theme.Palette) {
 	}
 	t := &w.tree
 	root := w.ws.Root()
+	var file string
+	if tab := w.activeTab(); tab != nil {
+		file = tab.file()
+	}
+	if file != t.followed {
+		t.followed = file
+		t.queueReveal(root, file)
+	}
+	target := t.revealTarget(root)
 	t.state.List.Selected = &t.selected
 	t.state.Generation = t.gen
 	t.state.List.Label = func(i int) string { return filepath.Base(t.state.Item(i)) }
@@ -268,11 +280,13 @@ func (w *Workbench) filesView(c *ui.Context, p *theme.Palette) {
 		})
 	}
 	var outline ui.Element
-	ui.Themed(c, theme.Tree(c.Theme(), p)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).
+	treeTheme := theme.Tree(c.Theme(), p)
+	treeTheme.Accent, treeTheme.InactiveAccent, treeTheme.AccentText = p.TreeSelection, p.TreeSelection, p.Text
+	ui.Themed(c, treeTheme).Grow(1).MinHeight(0).AlignItems(ui.Stretch).
 		Background(ui.Transparent).Children(func() {
 		outline = ui.Outline(c, &t.state, children, w.treeChildren, func(path string) {
 			w.treeRow(c, p, path)
-		}).Grow(1).Padding(0, theme.ScrollbarGutter, theme.Space6, theme.Space6).Label(locales.ViewFiles())
+		}).Grow(1).Padding(0, theme.Space4, theme.Space6, 0).Label(locales.ViewFiles())
 		w.contextMenuWith(outline, t.selectRoot, func() []menuEntry {
 			return w.treeRootMenuEntries(root)
 		})
@@ -281,6 +295,20 @@ func (w *Workbench) filesView(c *ui.Context, p *theme.Palette) {
 		t.spring = ""
 	}
 	w.treeKeys(c, outline)
+	if outline.Changed() {
+		t.reveal = ""
+	}
+	if target != "" && t.reveal != "" {
+		for i := range t.state.Rows() {
+			if t.state.Item(i) == target {
+				t.state.List.Choose(i)
+				t.state.List.ScrollIntoView(i)
+				t.reveal = ""
+				c.Invalidate()
+				break
+			}
+		}
+	}
 	w.afterTree(root)
 }
 
@@ -302,8 +330,8 @@ func (w *Workbench) treeRootRow(c *ui.Context, p *theme.Palette, root string) {
 		color = p.Text
 	}
 	if selected {
-		row.Background(p.Select)
-		color = p.AccentText
+		row.Background(p.TreeSelection)
+		color = p.Text
 	}
 	if _, ok := ui.DragOver[treeDrag](row); ok {
 		row.Background(p.Hover)
@@ -386,9 +414,6 @@ func (w *Workbench) treeRow(c *ui.Context, p *theme.Palette, path string) {
 	row.Children(func() {
 		ui.Image(c, fileicons.Lookup(path, e.IsDir, open)).Size(theme.FileIconSize, theme.FileIconSize).Shrink(0)
 		name := ui.Text(c, e.Name).SingleLine().MinWidth(0).Shrink(1)
-		if w.selectedPath() == path {
-			name.TextColor(p.AccentText).FontWeight(theme.WeightSemibold)
-		}
 		if tab := w.tabFor(path); tab != nil && tab.dirty() {
 			name.TextColor(p.AccentText)
 		}
@@ -656,8 +681,7 @@ func (w *Workbench) openSelected() {
 }
 
 // afterTree follows the folders open once the tree is built: those opened
-// list again, those not listed yet list, the watch hears of them, and an
-// entry to reveal is chosen once its row shows.
+// list again, those not listed yet list, and the watch hears of them.
 func (w *Workbench) afterTree(root string) {
 	t := &w.tree
 	now := map[string]bool{}
@@ -676,16 +700,6 @@ func (w *Workbench) afterTree(root string) {
 	if sig := strings.Join(dirs, "\x00"); sig != t.watched {
 		t.watched = sig
 		w.watchDirs(dirs)
-	}
-	if t.reveal != "" {
-		for i := range t.state.Rows() {
-			if t.state.Item(i) == t.reveal {
-				t.state.List.Choose(i)
-				t.state.List.ScrollIntoView(i)
-				t.reveal = ""
-				break
-			}
-		}
 	}
 }
 
@@ -706,18 +720,52 @@ func (w *Workbench) watchDirs(dirs []string) {
 // revealPath shows path in the tree: the folders down to it open, and its
 // row is chosen.
 func (w *Workbench) revealPath(path string) {
-	if w.ws == nil {
-		return
+	if w.ws != nil && w.tree.queueReveal(w.ws.Root(), path) {
+		w.showView(viewFiles)
 	}
-	root := w.ws.Root()
-	if !inside(path, root) || path == root {
-		return
+}
+
+func (t *fileTree) queueReveal(root, path string) bool {
+	t.reveal = ""
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return false
 	}
-	w.showView(viewFiles)
-	for d := filepath.Dir(path); d != root && inside(d, root); d = filepath.Dir(d) {
-		w.tree.state.Open.Add(d)
+	t.reveal = rel
+	return true
+}
+
+// Open the listed ancestors and wait for afterTree to load the next directory.
+// Use the listing's spelling so differently cased Windows paths select the same row.
+func (t *fileTree) revealTarget(root string) string {
+	dir := root
+	for remaining := t.reveal; remaining != ""; {
+		if !t.loaded(dir) {
+			return ""
+		}
+		name, rest, more := strings.Cut(remaining, string(filepath.Separator))
+		entry, ok := t.info[filepath.Join(dir, name)]
+		if !ok {
+			for _, child := range t.entries[dir] {
+				if strings.EqualFold(child.Name, name) {
+					entry, ok = child, true
+					break
+				}
+			}
+		}
+		if !ok || more && (!entry.IsDir || entry.Outside) {
+			if !t.loading[dir] {
+				t.reveal = ""
+			}
+			return ""
+		}
+		if !more {
+			return entry.Path
+		}
+		t.state.Open.Add(entry.Path)
+		dir, remaining = entry.Path, rest
 	}
-	w.tree.reveal = path
+	return ""
 }
 
 // startCreate shows the input of a new file or folder below the row
@@ -836,7 +884,7 @@ func (w *Workbench) commitEdit() {
 				if filepath.Dir(to) != filepath.Dir(from) {
 					w.listDir(filepath.Dir(to))
 				}
-				w.tree.reveal = to
+				w.tree.queueReveal(ws.Root(), to)
 			})
 		}()
 	default:
@@ -962,6 +1010,7 @@ func (w *Workbench) moveToTrash(path string) {
 				return
 			}
 			w.toast(locales.MovedToTrash())
+			w.moveBookmarks(path, "")
 			w.tree.forget(path)
 			w.listDir(filepath.Dir(path))
 			for _, t := range w.tabs {
@@ -1038,6 +1087,7 @@ func (w *Workbench) dropOn(paths treeDrag, dir string, copying bool) {
 // moved follows an entry moved from old to new: the tabs and the places of
 // the history in it, and the folders open in it.
 func (w *Workbench) moved(old, new string) {
+	w.moveBookmarks(old, new)
 	for _, t := range w.tabs {
 		if p, ok := movedPath(t.path, old, new); ok {
 			if t.scope != nil && t.stamp.WorkspaceTarget != "" {

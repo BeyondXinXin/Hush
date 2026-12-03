@@ -1,12 +1,13 @@
 package editor
 
 import (
-	"github.com/BeyondXinXin/Hush/internal/mygo/internal/l10n"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/BeyondXinXin/Hush/internal/mygo/internal/l10n"
 )
 
 // finder is an editor's find bar and its matches, as Zed's buffer
@@ -28,6 +29,7 @@ type finder struct {
 	// subs are a regular expression's submatches, as found in the text.
 	matches  []diffRange
 	subs     [][]int
+	pattern  *regexp.Regexp
 	dirty    []lineSpan // lines edits changed, to search again
 	current  int
 	stale    bool
@@ -45,34 +47,41 @@ type finder struct {
 const maxMatches = 100000
 
 func (f *finder) show(ed *editor, replace bool) {
-	f.open = true
-	f.replacing = f.replacing || replace
 	if replace {
 		f.replacing = true
+	}
+	f.focusQuery = true
+	ed.needsBuild = true
+	if f.open && !ed.focused {
+		return
+	}
+	f.open = true
+	f.scope = f.scope[:0]
+	for _, s := range ed.sels {
+		if !s.empty() {
+			f.scope = append(f.scope, s)
+		}
 	}
 	// The selection, or the word at the caret, seeds the query.
 	p := ed.primary()
 	if !p.empty() && ed.view.text.LineOf(p.start()) == ed.view.text.LineOf(p.end()) {
 		f.query = ed.slice(p.start(), p.end())
 	} else if p.empty() {
-		if a, z := wordAt(ed.view.text, p.head, ed.wordChars()); z > a && f.query == "" {
-			f.query = ed.slice(a, z)
+		if a, z := wordAt(ed.view.text, p.head, ed.wordChars()); z > a {
+			if word := ed.slice(a, z); classOf(firstRune(word), ed.wordChars()) == classWord {
+				f.query = word
+			}
 		}
 	}
-	if f.inSelection {
-		f.scope = nil
-	}
-	f.focusQuery = true
 	f.stale = true
 	f.scrollTo = true
-	ed.needsBuild = true
 }
 
 // update searches again when the text, the query or the options
 // changed, and selects the match at or after the caret as the query is
 // typed, as Zed's search does.
 func (f *finder) update(ed *editor) {
-	if f.query != f.typed {
+	if f.query != f.typed || f.options != [4]bool{f.caseSens, f.wholeWord, f.regex, f.inSelection} {
 		f.typed = f.query
 		f.scrollTo = true
 	}
@@ -102,18 +111,14 @@ func (f *finder) search(ed *editor) {
 		}
 		return
 	}
-	if opts[3] != f.options[3] {
-		// Finding in the selection takes the selections there are now.
-		f.scope = nil
-	}
 	f.stale, f.dirty = false, nil
 	f.version, f.searched, f.options = ed.view.version, f.query, opts
 	f.matches, f.subs = f.matches[:0], f.subs[:0]
-	f.err = nil
+	f.pattern, f.err = nil, nil
 	if f.query == "" {
 		return
 	}
-	if f.inSelection && f.scope == nil {
+	if f.inSelection && len(f.scope) == 0 {
 		for _, s := range ed.sels {
 			if !s.empty() {
 				f.scope = append(f.scope, s)
@@ -146,7 +151,7 @@ func (f *finder) scan(ed *editor, text, lower string, base int, found func(m dif
 		if f.wholeWord && !isWholeWord(text, a, b, extra) {
 			return false
 		}
-		if f.inSelection && len(f.scope) > 0 {
+		if f.inSelection {
 			for _, s := range f.scope {
 				if base+a >= s.start() && base+b <= s.end() {
 					return true
@@ -167,8 +172,9 @@ func (f *finder) scan(ed *editor, text, lower string, base int, found func(m dif
 			f.err = err
 			return
 		}
+		f.pattern = re
 		for _, m := range re.FindAllStringSubmatchIndex(text, maxMatches) {
-			if m[1] == m[0] || !keep(m[0], m[1]) {
+			if !keep(m[0], m[1]) {
 				continue
 			}
 			if !found(diffRange{base + m[0], base + m[1]}, m) {
@@ -353,18 +359,10 @@ func (f *finder) textForReplacing(ed *editor) string {
 // $1 and ${name} expanded for a regular expression, from the submatches
 // found in the whole text, as \b and ^ need the text around a match.
 func (f *finder) replacement(text string, i int) string {
-	if !f.regex || i >= len(f.subs) {
+	if f.pattern == nil || i >= len(f.subs) {
 		return f.replace
 	}
-	pat := f.query
-	if !f.caseSens {
-		pat = "(?i)" + pat
-	}
-	re, err := regexp.Compile("(?m)" + pat)
-	if err != nil {
-		return f.replace
-	}
-	return string(re.ExpandString(nil, f.replace, text, f.subs[i]))
+	return string(f.pattern.ExpandString(nil, f.replace, text, f.subs[i]))
 }
 
 // status is what the bar says of the matches, in the language of tx.

@@ -29,6 +29,7 @@ type leftView int
 const (
 	viewFiles leftView = iota
 	viewSearch
+	viewBookmarks
 )
 
 // Sections in the bottom panel's tab order.
@@ -41,6 +42,7 @@ const (
 // Options are what the workbench needs from the platform, which main
 // injects.
 type Options struct {
+	bookmarks *bookmarkStore
 	// UserData is the directory of settings.json and keybindings.json.
 	UserData string
 	// StateDir is the directory of workspace state and recent folders.
@@ -60,6 +62,7 @@ type Options struct {
 	DevTools mygo.DevTools
 	// AppVersion is the running application's version.
 	AppVersion string
+	updates    *editorUpdates
 }
 
 // Workbench is the state of one window. Its methods run on the main
@@ -104,8 +107,10 @@ type Workbench struct {
 	autoSaveFocused *editor.Buffer
 	autoSaveBlurred bool
 
-	view     leftView
-	leftOpen bool
+	view          leftView
+	bookmarkList  bookmarkList
+	bookmarksSeen uint64
+	leftOpen      bool
 	// leftWidth and bottomHeight are the panels' sizes, kept while they
 	// are hidden.
 	leftWidth float32
@@ -174,19 +179,11 @@ type Workbench struct {
 	tabLastActive     int
 	tabOverflowSearch string
 
-	// Split editor state (2 groups: 0 = left/primary, 1 = right/secondary).
+	// Each leaf of layout owns one editor group.
+	layout            editorLayout
+	groups            map[int]*tabGroupUI
 	activeGroup       int
-	groupActive       [2]int
-	splitOpen         bool
-	splitRatio        float32
-	tabGroup          [2]tabGroupUI
-	splitCenterWidth  float32
-	splitLeftPx       float32
-	splitArea         ui.Handle
-	splitInit         bool
-	paneHandles       [2]ui.Handle
-	editorHandles     [2]ui.Handle
-	paneFocused       [2]bool
+	pendingDrop       *editorDrop
 	focusGroupPending int
 
 	// Markdown split preview ratio and cached theme.
@@ -237,10 +234,13 @@ func New(o Options) *Workbench {
 		bottomHeight: theme.BottomPanelHeight,
 		nextID:       1,
 		mdSplitPct:   theme.MarkdownSplitDefault,
-		splitRatio:   splitRatioDefault,
+		groups:       map[int]*tabGroupUI{0: {}},
 		openWait:     openLoadWait,
 	}
 	w.ctx, w.stop = context.WithCancel(context.Background())
+	if w.opts.bookmarks == nil {
+		w.opts.bookmarks = newBookmarkStore(o.UserData)
+	}
 	w.lsp.words = completion.NewWords()
 	w.lsp.wordIdx = newWordIndexer(w.lsp.words)
 	w.cmds = w.commands()
@@ -303,6 +303,7 @@ func (w *Workbench) stopWindowCallbacks() {
 
 // View builds the window's content.
 func (w *Workbench) View(c *ui.Context) {
+	w.syncBookmarks()
 	p := theme.Current()
 	prefs := c.Preferences()
 	if w.controlsTheme == nil || w.controlsPrefs != prefs {
@@ -339,7 +340,6 @@ func (w *Workbench) View(c *ui.Context) {
 		})
 		w.statusBar(c, p)
 	})
-	w.confirmDialog(c, p)
 	w.askDialog(c, p)
 	w.lspInstallDialogView(c, p)
 	w.contextMenuView(c, p)
@@ -401,6 +401,15 @@ func (w *Workbench) updateLive(fn func()) {
 func (w *Workbench) pickView(v leftView) {
 	if w.leftOpen && w.view == v {
 		w.leftOpen = false
+		w.search.focus = false
+		if t := w.activeTab(); t != nil && t.kind == kindText && t.mdMode == mdModeEdit {
+			w.focusGroupPending = t.group + 1
+		}
+		return
+	}
+	if v == viewSearch {
+		w.focusGroupPending = 0
+		w.focusSearch()
 		return
 	}
 	w.showView(v)

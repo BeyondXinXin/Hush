@@ -23,6 +23,8 @@ var actions = [...]struct {
 	{"folder.open", false},
 	{"view.files", true},
 	{"view.search", true},
+	{"bookmarks.toggle", false},
+	{"bookmarks.jumpToNext", false},
 	{"panel.left", true},
 	{"panel.bottom", true},
 	{"terminal.toggle", true},

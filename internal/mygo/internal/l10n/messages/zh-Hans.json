@@ -61,7 +61,7 @@
   "newText": "新文本",
   "oldText": "旧文本",
   "invalid": "无效",
-  "noResults": "没有结果",
+  "noResults": "无结果",
   "matches": "第 {current} 项，共 {total} 项",
   "matchesMore": "第 {current} 项，共 {total} 项以上",
   "matchCase": "区分大小写",

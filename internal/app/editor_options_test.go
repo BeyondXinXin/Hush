@@ -9,6 +9,7 @@ import (
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui/editor"
 
 	"github.com/BeyondXinXin/Hush/internal/document"
+	"github.com/BeyondXinXin/Hush/internal/keymap"
 	"github.com/BeyondXinXin/Hush/internal/settings"
 	"github.com/BeyondXinXin/Hush/internal/theme"
 )
@@ -39,7 +40,7 @@ func makeColumnTestWorkbench(text string, mode string) (*Workbench, *docTab) {
 	}
 	w.tabs = []*docTab{tab}
 	w.active = tab.id
-	w.groupActive[0] = tab.id
+	w.groups[0].active = tab.id
 	return w, tab
 }
 
@@ -407,6 +408,7 @@ func TestColumnSelectionMouseDrag(t *testing.T) {
 
 func TestUnboundEditorInput(t *testing.T) {
 	w, tab := makeColumnTestWorkbench("abc", "line")
+	bindTestKeys(w, keymap.Binding{Action: "-editor.find", Keys: "ctrl+f"})
 	t.Cleanup(w.shutdown)
 	tt := ui.NewTester(w.View, 900, 600)
 	tt.ClickAt(tab.editorBounds.X+120, tab.editorBounds.Y+20)

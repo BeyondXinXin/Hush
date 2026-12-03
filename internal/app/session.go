@@ -23,6 +23,8 @@ func (w *Workbench) shutdown() {
 		return
 	}
 	w.shutDown = true
+	w.syncBookmarks()
+	w.saveBookmarks()
 	w.stopWindowCallbacks()
 	for _, t := range w.tabs {
 		releaseMedia(t)
@@ -63,9 +65,10 @@ func (w *Workbench) finishCloseFolder() {
 	w.nav = navHistory{}
 	w.search.query = ""
 	w.bottomMax = false
-	w.splitOpen = false
-	w.splitRatio = splitRatioDefault
+	w.layout = editorLayout{}
+	w.groups = map[int]*tabGroupUI{0: {}}
 	w.activeGroup = 0
-	w.groupActive = [2]int{}
+	w.pendingDrop = nil
+	w.focusGroupPending = 0
 	w.active = 0
 }

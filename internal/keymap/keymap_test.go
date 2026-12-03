@@ -102,19 +102,18 @@ func TestNewWarnings(t *testing.T) {
 			t.Errorf("Warnings[%d] = %#v, want index %d, binding %v and error", i, warning, indices[i], bindings[i])
 		}
 	}
-	if got := keymap.Bindings(); !slices.Equal(got, []Binding{defaults[0], user[3]}) {
+	if got := keymap.Bindings(); !slices.Equal(got, append(slices.Clone(defaultBindings[1:]), defaults[0], user[3])) {
 		t.Errorf("Bindings = %v, want valid default and final user binding", got)
 	}
 }
 
 func TestWhenRejectsInvalidSyntax(t *testing.T) {
-	save := Binding{Action: "file.save", Keys: "ctrl+s"}
 	for _, expression := range []string{
 		"!", "a & b", "a | b", "a &&", "a ||", "&& b", "()", "(a", "a)", "a b", "a || || b", "a &&& b", "a-b", "a && (b || )",
 	} {
 		keymap := New("linux", []Binding{{"file.save", "ctrl+k", expression}})
-		if warnings := keymap.Warnings(); len(warnings) != 1 || warnings[0].Err == nil || !slices.Equal(keymap.Bindings(), []Binding{save}) {
-			t.Errorf("When %q: warnings=%v bindings=%v, want one error and the default Save binding", expression, warnings, keymap.Bindings())
+		if warnings := keymap.Warnings(); len(warnings) != 1 || warnings[0].Err == nil || !slices.Equal(keymap.Bindings(), defaultBindings) {
+			t.Errorf("When %q: warnings=%v bindings=%v, want one error and the default bindings", expression, warnings, keymap.Bindings())
 		}
 	}
 }
@@ -203,14 +202,15 @@ func TestKeymapCopies(t *testing.T) {
 	user := []Binding{{"editor.find", "ctrl+s", "editor"}, {"unknown", "alt+x", ""}}
 	keymap := New("linux", append(slices.Clone(defaults), user...))
 	want := []Binding{defaults[0], user[0]}
+	wantBindings := slices.Clone(keymap.Bindings())
 	warned := user[1]
 	defaults[0], user[0], user[1] = Binding{}, Binding{}, Binding{}
 	keymap.Bindings()[0] = Binding{}
 	keymap.Conflicts()[0][0] = Binding{}
 	keymap.Warnings()[0] = Warning{}
 	keymap.KeysFor("file.save")[0][0] = Key{Code: "x"}
-	if got := keymap.Bindings(); !slices.Equal(got, want) {
-		t.Errorf("mutations changed bindings to %v, want %v", got, want)
+	if got := keymap.Bindings(); !slices.Equal(got, wantBindings) {
+		t.Errorf("mutations changed bindings to %v, want %v", got, wantBindings)
 	}
 	if got := keymap.Conflicts(); !reflect.DeepEqual(got, [][]Binding{want}) {
 		t.Errorf("mutations changed conflicts to %v, want [%v]", got, want)

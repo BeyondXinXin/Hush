@@ -99,22 +99,15 @@ func (w *Workbench) termFocused(c *ui.Context) bool {
 	return s != nil && w.bottomOpen && w.section == sectionTerminal && s.view.Focused(c)
 }
 
-// toggleTerminal shows the terminal in the bottom panel with the focus, a
-// session started if none is; or hides the panel when the terminal already
-// has the focus.
+// toggleTerminal shows and focuses the terminal, or hides it while keeping its sessions.
 func (w *Workbench) toggleTerminal() {
-	if w.bottomOpen && w.section == sectionTerminal && len(w.term.sessions) > 0 && w.termHasFocus {
-		w.bottomOpen, w.bottomMax = false, false
-		return
-	}
-	w.showTerminal()
-}
-
-// toggleTerminalButton handles clicks on the title bar's console button: hides
-// the panel if the terminal is already open with a session, else shows it.
-func (w *Workbench) toggleTerminalButton() {
-	if w.bottomOpen && w.section == sectionTerminal && len(w.term.sessions) > 0 {
-		w.bottomOpen, w.bottomMax = false, false
+	if w.bottomOpen && w.section == sectionTerminal {
+		if w.termHasFocus || w.bottomMax {
+			if t := w.activeTab(); t != nil && t.kind == kindText && t.mdMode == mdModeEdit {
+				w.focusGroupPending = t.group + 1
+			}
+		}
+		w.bottomOpen, w.bottomMax, w.term.focus = false, false, false
 		return
 	}
 	w.showTerminal()

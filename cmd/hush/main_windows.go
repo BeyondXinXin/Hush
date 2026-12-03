@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/BeyondXinXin/Hush/internal/mygo"
 
@@ -15,17 +18,55 @@ import (
 	"github.com/BeyondXinXin/Hush/internal/fonts"
 	"github.com/BeyondXinXin/Hush/internal/product"
 	"github.com/BeyondXinXin/Hush/internal/recovery"
+	"github.com/BeyondXinXin/Hush/internal/update"
 	"github.com/BeyondXinXin/Hush/internal/workspace"
+	"golang.org/x/sys/windows"
 )
 
 //go:generate go run ../winres
 
 func main() {
+	args := os.Args[1:]
+	wd, _ := os.Getwd()
+	self, err := os.Executable()
+	if err != nil {
+		startupFailure(err)
+	}
+	installed, err := update.InstalledPath()
+	if err != nil {
+		startupFailure(err)
+	}
+	if len(args) > 0 && args[0] == update.ApplyFlag {
+		if err := update.Apply(self, installed, args[1:]); err != nil {
+			startupFailure(fmt.Errorf("安装更新失败：%w", err))
+		}
+		return
+	}
+	target, err := update.Bootstrap(self, installed)
+	if err != nil {
+		startupFailure(err)
+	}
+	if target != "" {
+		cmd := exec.Command(target, args...)
+		if cliOnly(args, wd) {
+			// Forward informational commands and their exit status to the terminal.
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					os.Exit(exit.ExitCode())
+				}
+				startupFailure(err)
+			}
+		} else if err := cmd.Start(); err != nil {
+			startupFailure(err)
+		} else {
+			cmd.Process.Release()
+		}
+		return
+	}
 	mygo.App.SetName(product.Name)
 	mygo.App.SetVersion(product.Version)
-	args := os.Args[1:]
-	// The parser reports a missing cwd when it needs to resolve a relative path.
-	wd, _ := os.Getwd()
 	req, err := cli.Parse(args, wd)
 	if err != nil {
 		os.Exit(cliExit(err))
@@ -41,6 +82,7 @@ func main() {
 		log.Fatal(err)
 	}
 	a := app.NewApp(launchOptions(dataDir))
+	a.EnableUpdates(installed, args, showStartupError)
 	mygo.App.OnSecondInstance(func(args []string, wd string) {
 		req, err := cli.Parse(args, wd)
 		if err != nil {
@@ -53,6 +95,31 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func showStartupError(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	message, _ := windows.UTF16PtrFromString(err.Error())
+	title, _ := windows.UTF16PtrFromString(product.Name)
+	windows.MessageBox(0, message, title, windows.MB_ICONERROR|windows.MB_OK)
+}
+
+func startupFailure(err error) {
+	wd, _ := os.Getwd()
+	if cliOnly(os.Args[1:], wd) && os.Args[1] != update.ApplyFlag {
+		fmt.Fprintln(os.Stderr, err)
+	} else {
+		showStartupError(err)
+	}
+	os.Exit(1)
+}
+
+func cliOnly(args []string, wd string) bool {
+	if !slices.ContainsFunc(args, func(arg string) bool { return arg == "" || strings.HasPrefix(arg, "-") }) {
+		return false
+	}
+	_, err := cli.Parse(args, wd)
+	return err != nil
 }
 
 func cliExit(err error) int {

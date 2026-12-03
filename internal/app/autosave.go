@@ -43,7 +43,7 @@ func (w *Workbench) syncAutoSave(c *ui.Context) {
 	}
 	var focused *editor.Buffer
 	if w.set.FilesAutoSave == autoSaveOnFocus && !w.autoSaveBlurred {
-		for group := range w.groupActive {
+		for group := range w.groups {
 			if t := w.activeTabIn(group); t != nil && t.st != nil && t.editorHandle.FocusWithin(c) {
 				focused = t.st.Buffer
 				break

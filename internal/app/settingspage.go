@@ -48,6 +48,8 @@ const (
 // categoryOf is the category of a setting's key, by its first part.
 func categoryOf(key string) settingsCategory {
 	switch strings.SplitN(key, ".", 2)[0] {
+	case "update":
+		return catAbout
 	case "editor":
 		return catEditor
 	case "files":
@@ -84,7 +86,7 @@ func categoryName(cat settingsCategory) string {
 
 // settingTexts are the names and descriptions of the settings, by key.
 var settingTexts = map[string][2]func() string{
-
+	"update.autoInstall":           {locales.SettingAutoUpdate, locales.SettingAutoUpdateHint},
 	"editor.fontSize":              {locales.SettingEditorFontSize, locales.SettingEditorFontSizeHint},
 	"editor.fontFamily":            {locales.SettingEditorFontFamily, locales.SettingEditorFontFamilyHint},
 	"editor.tabSize":               {locales.SettingEditorTabSize, locales.SettingEditorTabSizeHint},
@@ -335,7 +337,7 @@ func (w *Workbench) settingsContent(c *ui.Context, p *theme.Palette) {
 			}
 		}
 		about := cat == catAbout && matches(categoryName(cat), locales.AppName(), locales.SettingsAboutVersion(w.opts.AppVersion),
-			locales.SettingsAboutDescription(), locales.SettingsReportIssue(), locales.SettingsLicense())
+			locales.SettingsAboutDescription(), locales.SettingsCheckUpdates())
 		if !about && len(keys) == 0 && len(actions) == 0 {
 			continue
 		}
@@ -653,6 +655,8 @@ func (w *Workbench) numberControl(c *ui.Context, k settings.KeyInfo, lo, hi, ste
 // settings of a key of their kind, nil for a key of another kind.
 func boolSetting(s *settings.Settings, key string) *bool {
 	switch key {
+	case "update.autoInstall":
+		return &s.AutoUpdate
 	case "editor.insertSpaces":
 		return &s.EditorInsertSpaces
 	case "editor.detectIndentation":

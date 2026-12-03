@@ -71,7 +71,13 @@ type windowStartup struct {
 
 // NewApp creates the window manager without creating any native windows.
 func NewApp(opts Options) *App {
+	opts.bookmarks = newBookmarkStore(opts.UserData)
 	a := &App{opts: opts, makeWindow: makeWorkbenchWindow, activate: mygo.App.Focus, quit: mygo.App.Quit}
+	opts.bookmarks.invalidate = func() {
+		for _, window := range a.windows {
+			window.win.Invalidate()
+		}
+	}
 	if runtime.GOOS == "linux" {
 		// The GTK application activation presents an arbitrary window.
 		// Window.Focus already presents the specific target.
@@ -257,6 +263,10 @@ func windowOptions(devTools mygo.DevTools) mygo.WindowOptions {
 func makeWorkbenchWindow(host windowHost, opts Options, windowOpts mygo.WindowOptions) *appWindow {
 	w := New(opts)
 	w.host = host
+	if u := opts.updates; u != nil && !u.started {
+		u.started = true
+		u.setAutomatic(w.set.AutoUpdate)
+	}
 	windowOpts.BackgroundColor = theme.Current().WindowBackground()
 	windowOpts.Content = ui.View(w.View)
 	win := mygo.NewWindow(windowOpts)

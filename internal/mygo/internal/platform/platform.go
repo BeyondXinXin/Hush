@@ -1198,6 +1198,7 @@ type MessageBoxOptions struct {
 	Message         string
 	Detail          string
 	Buttons         []string
+	DisabledIDs     []int
 	DefaultID       int
 	CancelID        int
 	DestructiveIDs  []int

@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BeyondXinXin/Hush/internal/mygo"
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui/editor"
 
@@ -611,6 +610,8 @@ func (w *Workbench) applySavedDocument(t *docTab, result saveResult) {
 		t.savedText = &result.written
 	}
 	w.syncPeerAfterSave(t, result.before.path, result.before.metaVer, result.enc, result.eol, result.stamp)
+	w.syncBookmarkTab(t)
+	w.saveBookmarks()
 	if result.diskState == document.Unchanged && result.verifyErr == nil {
 		w.lspSaveTab(t, result.written)
 	}
@@ -663,6 +664,7 @@ func (w *Workbench) configure(t *docTab, p *theme.Palette) {
 		t.colSel.reset()
 	}
 	st.Theme = oneDarkEditor
+	st.RenderFindBar = renderFindBar
 	w.syncEditorDiagBackgrounds(t, p)
 }
 
@@ -971,35 +973,6 @@ func banner(c *ui.Context, p *theme.Palette, icon *ui.SVG, iconColor ui.Color, m
 				ui.Row(c).Gap(theme.Space6).Children(actions)
 			}
 		})
-}
-
-// fileMenuEntries builds the reveal and copy actions for t's file.
-func (w *Workbench) fileMenuEntries(t *docTab) []menuEntry {
-	file := t.file()
-	return []menuEntry{
-		{
-			Icon:     icons.Focus,
-			Label:    locales.ActionRevealInFiles(),
-			Disabled: w.ws == nil || !inside(file, w.ws.Root()),
-			Do:       func() { w.revealPath(file) },
-		},
-		{
-			Icon:  icons.FolderOpen,
-			Label: w.revealLabel(),
-			Do:    func() { mygo.Shell.ShowItemInFolder(file) },
-		},
-		{Sep: true},
-		{
-			Icon:  icons.Copy,
-			Label: locales.ActionCopyPath(),
-			Do:    func() { w.services.WriteClipboard(file) },
-		},
-		{
-			Icon:  icons.Copy,
-			Label: locales.ActionCopyRelativePath(),
-			Do:    func() { w.services.WriteClipboard(w.relPath(file)) },
-		},
-	}
 }
 
 // openSettings opens settings.json in a tab, writing the settings there

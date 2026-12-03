@@ -146,6 +146,9 @@ func (w *Workbench) applySettings(s settings.Settings) {
 
 // settingsChanged applies new preferences to open editors, terminals and folder services.
 func (w *Workbench) settingsChanged(old, s settings.Settings) {
+	if u := w.opts.updates; u != nil && old.AutoUpdate != s.AutoUpdate {
+		u.setAutomatic(s.AutoUpdate)
+	}
 	if s.EditorWordWrap != old.EditorWordWrap {
 		w.wrap = s.EditorWordWrap
 	}

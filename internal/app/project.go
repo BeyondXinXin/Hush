@@ -259,6 +259,8 @@ func (w *Workbench) applyChanges(changes []workspace.Change) {
 	files := map[string]bool{}
 	for _, ch := range changes {
 		switch ch.Op {
+		case workspace.Renamed:
+			w.moveBookmarks(ch.OldPath, ch.Path)
 		case workspace.Degraded:
 			if !w.degraded {
 				w.degraded = true

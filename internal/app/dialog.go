@@ -2,6 +2,10 @@ package app
 
 import (
 	"slices"
+	"strings"
+
+	"github.com/BeyondXinXin/Hush/internal/mygo"
+	"github.com/BeyondXinXin/Hush/internal/product"
 
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui"
 	"github.com/BeyondXinXin/Hush/internal/mygo/ui/editor"
@@ -19,7 +23,6 @@ type closeRequest struct {
 	then        func()
 	cancel      func()
 	approve     func(quitApproval)
-	open        bool
 }
 
 func (req *closeRequest) cancelClose() {
@@ -146,8 +149,8 @@ func (w *Workbench) continueClose() {
 	}
 	w.closing = nil
 	if req.dirty = w.dirtyTabsForClose(req.ids); len(req.dirty) != 0 {
-		req.open = true
 		w.confirm = req
+		w.showSavePrompt(req)
 		return
 	}
 	w.finishClose(req)
@@ -210,63 +213,86 @@ func (w *Workbench) quitApp() {
 	}
 }
 
-// confirmDialog asks whether to save the unsaved changes of tabs closing:
-// Save, Don't Save, or Cancel, which has the focus.
-func (w *Workbench) confirmDialog(c *ui.Context, p *theme.Palette) {
-	req := w.confirm
-	if req == nil {
-		return
-	}
-	var names []string
-	canSave := true
+// Queue the modal loop after the current input/build callback has returned.
+func (w *Workbench) showSavePrompt(req *closeRequest) {
+	w.updateLive(func() {
+		if w.confirm != req {
+			return
+		}
+		result, err := mygo.Dialog.Message(w.savePrompt(req))
+		if w.shutDown || w.confirm != req {
+			return
+		}
+		if err != nil {
+			w.toast(locales.SavePromptFailed(err.Error()))
+			result.Button = closeCancel
+		}
+		w.answerSavePrompt(req, result.Button)
+	})
+}
+
+const (
+	closeSave = iota
+	closeDiscard
+	closeCancel
+)
+
+func (w *Workbench) canSaveForClose(req *closeRequest) bool {
 	for _, id := range req.dirty {
-		if t := w.tab(id); t != nil {
-			names = append(names, t.name())
-			canSave = canSave && t.canSaveOriginal() && (!t.conflict || t.deleted)
+		if t := w.tab(id); t != nil && (!t.canSaveOriginal() || t.conflict && !t.deleted) {
+			return false
 		}
 	}
-	ui.DialogBase(c.Key("confirm-close"), &req.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(p.Shadow.Alpha(theme.ScrimAlpha))
-		theme.ShadowDialog.On(panel, p).Width(theme.DialogWidth).Padding(theme.Space20).Gap(theme.Space8).
-			Radius(theme.RadiusXL).Background(p.Elev).Border(theme.Hairline, p.Line).AlignItems(ui.Stretch).
-			Role(ui.RoleAlertDialog).Label(locales.ConfirmCloseLabel())
-		panel.Children(func() {
-			title := locales.ConfirmCloseOne(firstOr(names, ""))
-			if len(names) > 1 {
-				title = locales.ConfirmCloseMany(len(names))
+	return true
+}
+
+func (w *Workbench) savePrompt(req *closeRequest) mygo.MessageOptions {
+	p := mygo.MessageOptions{
+		Parent: w.win, Type: mygo.MessageWarning, Title: product.Name,
+		Detail: locales.ConfirmCloseHint(), DefaultButton: closeSave, CancelButton: closeCancel,
+		Buttons: []string{locales.ActionSave() + "(&S)", locales.ActionDontSave() + "(&N)", locales.ActionCancel()},
+	}
+	if !w.canSaveForClose(req) {
+		p.DisabledButtons = []int{closeSave}
+		p.DefaultButton = closeCancel
+	}
+	const visibleFiles = 10
+	var names []string
+	count := 0
+	for _, id := range req.dirty {
+		if t := w.tab(id); t != nil {
+			count++
+			if count <= visibleFiles {
+				names = append(names, t.name())
 			}
-			ui.Text(c, title).FontSize(theme.FontTitle).FontWeight(theme.WeightSemibold).TextColor(p.Text)
-			ui.Text(c, locales.ConfirmCloseHint()).FontSize(theme.FontUI).TextColor(p.Text2)
-			if len(names) > 1 {
-				ui.Scroll(c).MaxHeight(theme.DialogListMax).Margin(theme.Space4, 0).
-					Padding(theme.Space6, theme.ScrollbarGutter, theme.Space6, theme.Space10).
-					Radius(theme.RadiusM).Background(p.Base).Border(theme.Hairline, p.Line).Gap(theme.Space3).
-					Children(func() {
-						for _, n := range names {
-							ui.Text(c, n).FontSize(theme.FontUI).TextColor(p.Text).SingleLine()
-						}
-					})
-			}
-			ui.Row(c).Gap(theme.Space8).Margin(theme.Space12, 0, 0, 0).Children(func() {
-				textButton(c.Key("confirm-discard"), p, locales.ActionDontSave(), buttonDanger).OnClick(func() {
-					w.discardClose(req)
-				})
-				ui.Spacer(c)
-				textButton(c.Key("confirm-cancel"), p, locales.ActionCancel(), buttonNormal).AutoFocus().
-					OnClick(func() {
-						w.confirm = nil
-						req.cancelClose()
-					})
-				save := locales.ActionSave()
-				if len(names) > 1 {
-					save = locales.ActionSaveAll()
-				}
-				setButtonDisabled(textButton(c.Key("confirm-save"), p, save, buttonPrimary), !canSave).
-					OnClick(func() { w.saveAndClose(req) })
-			})
-		})
-	})
-	if !req.open && w.confirm == req {
+		}
+	}
+	if count == 1 {
+		p.Message = locales.ConfirmCloseOne(names[0])
+	} else {
+		p.Message = locales.ConfirmCloseMany(count)
+		if count > visibleFiles {
+			names = append(names, locales.ConfirmCloseRemaining(count-visibleFiles))
+		}
+		p.Detail = strings.Join(names, "\n") + "\n\n" + p.Detail
+		p.Buttons[closeSave] = locales.ActionSaveAll() + "(&S)"
+	}
+	return p
+}
+
+func (w *Workbench) answerSavePrompt(req *closeRequest, choice int) {
+	switch choice {
+	case closeSave:
+		// Disk events may have changed a document while the native modal loop was running.
+		if w.canSaveForClose(req) {
+			w.saveAndClose(req)
+			return
+		}
+		w.confirm = nil
+		w.requestClose(req)
+	case closeDiscard:
+		w.discardClose(req)
+	default:
 		w.confirm = nil
 		req.cancelClose()
 	}
@@ -323,13 +349,6 @@ func (w *Workbench) askDialog(c *ui.Context, p *theme.Palette) {
 	if !req.open && w.ask == req {
 		w.ask = nil
 	}
-}
-
-func firstOr(s []string, def string) string {
-	if len(s) == 0 {
-		return def
-	}
-	return s[0]
 }
 
 // buttonKind is the look of a text button.

@@ -80,16 +80,18 @@ type docTab struct {
 	access   documentAccess
 	// preview is the tab a single click opens, which the next one
 	// replaces, until it is edited or double-clicked.
-	preview      bool
-	kind         tabKind
-	err          error
-	st           *editor.State
-	tabHandle    ui.Handle
-	editorHandle ui.Handle
-	editorBounds ui.Rect
-	img          ui.ImageSource
-	animated     bool
-	media        tabMedia
+	preview          bool
+	kind             tabKind
+	err              error
+	st               *editor.State
+	bookmarkTrack    *bookmarkTrack
+	bookmarkRevision uint64
+	tabHandle        ui.Handle
+	editorHandle     ui.Handle
+	editorBounds     ui.Rect
+	img              ui.ImageSource
+	animated         bool
+	media            tabMedia
 	// imgW and imgH are the image's size in pixels, 0 when unknown.
 	imgW, imgH int
 	info       tabInfo
@@ -366,11 +368,8 @@ func (w *Workbench) openDocument(path string, preview bool, gi int, access docum
 	} else if scope == nil {
 		return nil
 	}
-	if gi < 0 || gi > 1 {
-		gi = 0
-	}
-	if gi == 1 && !w.splitOpen {
-		w.splitOpen = true
+	if w.groups[gi] == nil {
+		return nil
 	}
 	w.bottomMax = false
 	if t := w.scopedTab(path, gi, access); t != nil {
@@ -381,7 +380,7 @@ func (w *Workbench) openDocument(path string, preview bool, gi int, access docum
 		return t
 	}
 	w.nav.Visit(w.place())
-	peer := w.scopedTab(path, 1-gi, access)
+	peer := w.scopedTab(path, -1, access)
 	sharePeer := canSharePeer(peer)
 	if preview {
 		for _, t := range w.tabs {
@@ -395,7 +394,7 @@ func (w *Workbench) openDocument(path string, preview bool, gi int, access docum
 				}
 				*t = docTab{id: t.id, group: gi, path: path, scope: scope, access: access, preview: true}
 				w.activeGroup = gi
-				w.groupActive[gi] = t.id
+				w.groups[gi].active = t.id
 				w.active = t.id
 				if sharePeer {
 					w.populatePeerTab(t, peer)
@@ -411,7 +410,7 @@ func (w *Workbench) openDocument(path string, preview bool, gi int, access docum
 	at := w.insertIndexForGroup(gi)
 	w.tabs = slices.Insert(w.tabs, at, t)
 	w.activeGroup = gi
-	w.groupActive[gi] = t.id
+	w.groups[gi].active = t.id
 	w.active = t.id
 	if sharePeer {
 		w.populatePeerTab(t, peer)
@@ -429,20 +428,14 @@ func (w *Workbench) activate(id int, record bool) {
 	if t == nil {
 		return
 	}
-	if t.group != 0 && t.group != 1 {
-		t.group = 0
-	}
-	if t.group == 1 && !w.splitOpen {
-		t.group = 0
-	}
-	if id == w.active && w.activeGroup == t.group && w.groupActive[t.group] == id {
+	if id == w.active && w.activeGroup == t.group && w.groups[t.group].active == id {
 		return
 	}
 	if record && id != w.active {
 		w.nav.Visit(w.place())
 	}
 	w.activeGroup = t.group
-	w.groupActive[t.group] = id
+	w.groups[t.group].active = id
 	w.active = id
 }
 
@@ -476,14 +469,11 @@ func (w *Workbench) goPlace(e navEntry) {
 			return
 		}
 		gi := w.activeGroup
-		if gi == 1 && !w.splitOpen {
-			gi = 0
-		}
 		t = &docTab{id: w.nextID, group: gi, path: e.Path, scope: scope, access: e.access, goTo: &pos}
 		w.nextID++
 		w.tabs = append(w.tabs, t)
 		w.activeGroup = gi
-		w.groupActive[gi] = t.id
+		w.groups[gi].active = t.id
 		w.active = t.id
 		w.load(t, false)
 		return
@@ -516,15 +506,12 @@ func (w *Workbench) dropTabs(ids []int) {
 	for _, id := range ids {
 		closing[id] = true
 	}
-	prevActive := [2]int{w.activeTabIDIn(0), w.activeTabIDIn(1)}
-	prevIdx := [2]int{-1, -1}
-	for gi := range 2 {
-		if prevActive[gi] != 0 {
-			for i, t := range w.groupTabs(gi) {
-				if t.id == prevActive[gi] {
-					prevIdx[gi] = i
-					break
-				}
+	prevIdx := make(map[int]int)
+	for gi, group := range w.groups {
+		for i, t := range w.groupTabs(gi) {
+			if t.id == group.active {
+				prevIdx[gi] = i
+				break
 			}
 		}
 	}
@@ -541,16 +528,14 @@ func (w *Workbench) dropTabs(ids []int) {
 		}
 	}
 	w.tabs = slices.DeleteFunc(w.tabs, func(t *docTab) bool { return closing[t.id] })
-	for gi := range 2 {
-		if prevActive[gi] != 0 && w.tab(prevActive[gi]) != nil && w.tab(prevActive[gi]).group == gi {
-			w.groupActive[gi] = prevActive[gi]
+	for gi, group := range w.groups {
+		if !closing[group.active] {
 			continue
 		}
-		gt := w.groupTabs(gi)
-		if len(gt) > 0 {
-			w.groupActive[gi] = gt[min(max(prevIdx[gi], 0), len(gt)-1)].id
-		} else {
-			w.groupActive[gi] = 0
+		tabs := w.groupTabs(gi)
+		group.active = 0
+		if len(tabs) > 0 {
+			group.active = tabs[min(prevIdx[gi], len(tabs)-1)].id
 		}
 	}
 	w.reconcileGroups()
@@ -567,7 +552,7 @@ func clampTabScrollX(x, maxX float32) float32 {
 // tabBarFor draws the editor group's scrollable tabs and actions.
 func (w *Workbench) tabBarFor(c *ui.Context, p *theme.Palette, gi int) {
 	gs := strconv.Itoa(gi)
-	gu := &w.tabGroup[gi]
+	gu := w.groups[gi]
 	gt := w.groupTabs(gi)
 	activeID := w.activeTabIDIn(gi)
 	if activeID != gu.tabLastActive {
@@ -636,27 +621,23 @@ func (w *Workbench) tabBarFor(c *ui.Context, p *theme.Palette, gi int) {
 					OnClose:   func() { gu.tabOverflowSearch = "" },
 				}, func() []menuEntry { return w.tabOverflowMenuEntriesFor(gi) })
 			}
-			splitBtn := IconButton{
-				Icon:     icons.SplitEditor,
-				Label:    locales.ActionSplitEditor(),
-				Keys:     w.shortcut("editor.split"),
-				Disabled: activeID == 0,
-			}.Build(c.Key("split-editor-" + gs))
-			splitBtn.OnClick(func() {
-				if id := w.activeTabIDIn(gi); id != 0 {
-					w.setActiveGroup(gi)
-					w.splitTab(id)
+			if gi == w.layout.topRight() {
+				icon, label := icons.SplitEditor, splitLabelSplitRight()
+				if c.Modifiers()&ui.Alt != 0 {
+					icon, label = icons.SplitDown, locales.ActionSplitDown()
 				}
-			})
-			moreBtn := IconButton{Icon: icons.More, Label: locales.ActionMore()}.Build(c.Key("editor-more-" + gs))
-			w.popupMenu(c, p, moreBtn, popupMenuOptions{
-				ID:        "tabs-more-" + gs,
-				At:        ui.AnchorBottomEnd,
-				Self:      ui.AnchorTopEnd,
-				MarginTop: theme.Space4,
-			}, func() []menuEntry { return w.tabsMenuEntriesFor(gi) })
+				button := IconButton{Icon: icon, Label: label}.Build(c.Key("split-editor-" + gs))
+				button.Tooltip(locales.SplitDirectionHint()).OnClick(func() {
+					direction := splitRight
+					if button.ClickModifiers()&ui.Alt != 0 {
+						direction = splitDown
+					}
+					w.splitTabAt(activeID, direction)
+				})
+			}
 		})
 	})
+	w.editorDropTarget(c, p, bar, gi, dropStrip, 0)
 	gu.tabRevealID = 0
 }
 
@@ -672,7 +653,7 @@ func (w *Workbench) tabOverflowMenuEntries() []menuEntry {
 		orig := entries[i].Do
 		entries[i].Do = func() {
 			orig()
-			w.tabRevealID = w.tabGroup[gi].tabRevealID
+			w.tabRevealID = w.groups[gi].tabRevealID
 		}
 	}
 	return entries
@@ -681,7 +662,7 @@ func (w *Workbench) tabOverflowMenuEntries() []menuEntry {
 // tabOverflowMenuEntriesFor builds the searchable dropdown menu listing all
 // open tabs in editor group gi.
 func (w *Workbench) tabOverflowMenuEntriesFor(gi int) []menuEntry {
-	gu := &w.tabGroup[gi]
+	gu := w.groups[gi]
 	gt := w.groupTabs(gi)
 	activeID := w.activeTabIDIn(gi)
 	entries := make([]menuEntry, 0, len(gt)+1)
@@ -717,100 +698,6 @@ func (w *Workbench) tabOverflowMenuEntriesFor(gi int) []menuEntry {
 			entry.Note = locales.TabUnsaved()
 		}
 		entries = append(entries, entry)
-	}
-	return entries
-}
-
-// tabsMenuEntries builds the menu of the active group's tab bar More button.
-func (w *Workbench) tabsMenuEntries() []menuEntry {
-	return w.tabsMenuEntriesFor(w.activeGroup)
-}
-
-// tabsMenuEntriesFor builds the menu of editor group gi's tab bar More button.
-func (w *Workbench) tabsMenuEntriesFor(gi int) []menuEntry {
-	gt := w.groupTabs(gi)
-	activeID := w.activeTabIDIn(gi)
-	otherIDs := tabCloseOtherIDs(gt, activeID)
-	savedIDs := tabCloseSavedIDs(gt)
-	entries := []menuEntry{
-		{
-			Icon:     icons.SplitEditor,
-			Label:    splitLabelSplitRight(),
-			Shortcut: w.shortcut("editor.split").Text,
-			Disabled: activeID == 0,
-			Do: func() {
-				if id := w.activeTabIDIn(gi); id != 0 {
-					w.setActiveGroup(gi)
-					w.splitTab(id)
-				}
-			},
-		},
-		{Sep: true},
-		{
-			Icon:     icons.Close,
-			Label:    locales.ActionCloseTab(),
-			Shortcut: w.shortcut("tab.close").Text,
-			Disabled: activeID == 0,
-			Do: func() {
-				if id := w.activeTabIDIn(gi); id != 0 {
-					w.closeTabs([]int{id})
-				}
-			},
-		},
-		{
-			Icon:     icons.Clear,
-			Label:    locales.ActionCloseOtherTabs(),
-			Disabled: len(otherIDs) == 0,
-			Do:       func() { w.closeTabs(otherIDs) },
-		},
-		{
-			Icon:     icons.Check,
-			Label:    locales.ActionCloseSavedTabs(),
-			Disabled: len(savedIDs) == 0,
-			Do:       func() { w.closeTabs(savedIDs) },
-		},
-		{
-			Icon:     icons.Clear,
-			Label:    locales.ActionCloseAllTabs(),
-			Disabled: len(gt) == 0,
-			Do:       func() { w.closeTabs(w.groupTabIDs(gi)) },
-		},
-	}
-	if w.splitOpen {
-		entries = append(entries,
-			menuEntry{Sep: true},
-			menuEntry{
-				Icon:  icons.Close,
-				Label: splitLabelCloseGroup(),
-				Do:    func() { w.closeGroup(gi) },
-			},
-		)
-	}
-	if t := w.activeTabIn(gi); t != nil {
-		if t.untitled != 0 {
-			entries = append(entries, menuEntry{Sep: true}, menuEntry{
-				Icon: icons.Save, Label: locales.ActionSave(), Shortcut: w.shortcut("file.save").Text,
-				Do: func() { w.save(t) },
-			})
-		}
-		if t.st != nil && t.mdMode != mdModePreview {
-			entries = append(entries, menuEntry{Sep: true},
-				menuEntry{Icon: icons.Search, Label: locales.ActionFind(), Shortcut: w.shortcut("editor.find").Text,
-					Do: func() {
-						w.activate(t.id, false)
-						t.st.Run(editor.Find)
-					}},
-				menuEntry{Icon: icons.WordWrap, Label: locales.ActionWordWrap(), Checked: w.wrap,
-					Do: func() {
-						w.setActiveGroup(gi)
-						w.wrap = !w.wrap
-					}},
-			)
-		}
-		if t.file() != "" {
-			entries = append(entries, menuEntry{Sep: true})
-			entries = append(entries, w.fileMenuEntries(t)...)
-		}
 	}
 	return entries
 }
@@ -938,7 +825,7 @@ func (w *Workbench) tabContextMenuEntries(id int) []menuEntry {
 			Do:       func() { w.closeTabs(w.groupTabIDs(gi)) },
 		},
 	)
-	if w.splitOpen {
+	if w.isSplit() {
 		entries = append(entries, menuEntry{
 			Icon:  icons.Close,
 			Label: splitLabelCloseGroup(),
@@ -946,7 +833,7 @@ func (w *Workbench) tabContextMenuEntries(id int) []menuEntry {
 		})
 	}
 	moveIcon := icons.ArrowRight
-	if gi == 1 {
+	if w.isSplit() && gi == w.layout.last() {
 		moveIcon = icons.ArrowLeft
 	}
 	entries = append(entries,
@@ -958,9 +845,13 @@ func (w *Workbench) tabContextMenuEntries(id int) []menuEntry {
 			Do:       func() { w.splitTab(id) },
 		},
 		menuEntry{
+			Icon: icons.SplitDown, Label: locales.ActionSplitDown(),
+			Do: func() { w.splitTabAt(id, splitDown) },
+		},
+		menuEntry{
 			Icon:     moveIcon,
 			Label:    splitLabelMoveOtherGroup(),
-			Disabled: !w.splitOpen && len(gt) <= 1,
+			Disabled: !w.isSplit() && len(gt) <= 1,
 			Do:       func() { w.moveTabToOtherGroup(id) },
 		},
 		menuEntry{
@@ -1010,17 +901,18 @@ func (w *Workbench) tabContextMenuEntries(id int) []menuEntry {
 // pointer.
 func (w *Workbench) tabButton(c *ui.Context, p *theme.Palette, t *docTab, gi, activeID int) {
 	on := t.id == activeID
-	gu := &w.tabGroup[gi]
+	gu := w.groups[gi]
 	name := t.name()
 	group := ui.Row(c).Height(theme.TabHeight).MinWidth(theme.TabMinWidth).Shrink(0).Role(ui.RoleGroup)
 	group.Children(func() { w.tabContents(c, p, t, group, gu, name, on) })
+	w.editorDropTarget(c, p, group, gi, dropTab, t.id)
 }
 
 func (w *Workbench) tabContents(c *ui.Context, p *theme.Palette, t *docTab, group ui.Element, gu *tabGroupUI, name string, on bool) {
 	b := ui.ButtonBase(c.Key("tab-select")).Height(theme.TabHeight).Grow(1).
 		Padding(0, theme.Space8, 0, theme.Space10).Gap(theme.Space6).Radius(theme.RadiusM, theme.RadiusM, 0, 0).
 		Role(ui.RoleTab).Label(name).Cursor(ui.CursorPointer).
-		Bind(&t.tabHandle)
+		Bind(&t.tabHandle).Drag(tabDrag(t.id))
 	b.OnShortcut(0, ui.KeyLeft, func() { w.focusAdjacentTab(c, t, -1) })
 	b.OnShortcut(0, ui.KeyRight, func() { w.focusAdjacentTab(c, t, 1) })
 	if gu.tabRevealID != 0 && gu.tabRevealID == t.id {
@@ -1085,7 +977,7 @@ func (w *Workbench) tabContents(c *ui.Context, p *theme.Palette, t *docTab, grou
 	})
 	if on {
 		line := p.TabIndicator
-		if w.splitOpen && t.group != w.activeGroup {
+		if w.isSplit() && t.group != w.activeGroup {
 			line = p.Line
 		}
 		ui.Box(c).Absolute().Left(theme.Space4).Right(0).Bottom(0).Height(theme.Hairline).Background(line).PassThrough()
@@ -1114,7 +1006,7 @@ func (w *Workbench) focusAdjacentTab(c *ui.Context, current *docTab, step int) {
 	if i := slices.Index(tabs, current); i >= 0 {
 		next := tabs[(i+step+len(tabs))%len(tabs)]
 		next.tabHandle.Focus(c)
-		w.tabGroup[current.group].tabRevealID = next.id
+		w.groups[current.group].tabRevealID = next.id
 	}
 }
 

@@ -350,7 +350,6 @@ func (ed *editor) run(cmd Command) bool {
 	case FindInSelection:
 		ed.find.show(ed, false)
 		ed.find.inSelection = !ed.find.inSelection
-		ed.find.scope = nil
 		ed.find.stale = true
 		return true
 	case GoToLine:

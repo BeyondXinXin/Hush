@@ -11,7 +11,7 @@ const (
 	Name       = "Hush"
 	Publisher  = "BeyondXinXin"
 	Identifier = "BeyondXinXin.Hush"
-	Version    = "0.0.3"
+	Version    = "0.0.5"
 )
 
 // DataDir returns the profile directory without creating it.
