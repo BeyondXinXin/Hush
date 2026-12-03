@@ -46,7 +46,6 @@ var fields = [...]settingField{
 	field("terminal.env", func(s *Settings) *map[string]string { return &s.TerminalEnv }, validateTerminalEnv),
 	field("lsp.servers", func(s *Settings) *map[string][]string { return &s.LSPServers }, nil),
 	field("lsp.enabled", func(s *Settings) *bool { return &s.LSPEnabled }, nil),
-	field("update.autoInstall", func(s *Settings) *bool { return &s.AutoUpdate }, nil),
 }
 
 var fieldsByKey = func() map[string]settingField {

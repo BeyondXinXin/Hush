@@ -14,13 +14,11 @@ import (
 type editorUpdates struct {
 	installed     string
 	status        string
-	started       bool
-	automatic     bool
 	busy          bool
-	manual        bool
 	restarting    bool
 	closed        bool
 	cancel        context.CancelFunc
+	available     *update.Release
 	pending       *update.Pending
 	refresh, quit func()
 }
@@ -32,7 +30,6 @@ func (a *App) EnableUpdates(installed string, relaunchArgs []string, report func
 		}
 	}}
 	a.opts.updates = u
-	go update.Clean(installed)
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		if e.SessionEnding {
 			u.restarting = false
@@ -61,56 +58,54 @@ func (a *App) EnableUpdates(installed string, relaunchArgs []string, report func
 	})
 }
 
-func (u *editorUpdates) setAutomatic(on bool) {
-	u.automatic = on
-	if on {
-		u.check(false)
-	}
-}
-
-func (u *editorUpdates) check(manual bool) {
-	u.manual = u.manual || manual
+// advance performs exactly one user-selected step: check, download or restart.
+func (u *editorUpdates) advance() {
 	if u.busy || u.restarting || u.closed {
 		return
 	}
 	if u.pending != nil {
-		u.restart()
+		u.restarting = true
+		u.quit()
 		return
 	}
+	release := u.available
 	u.busy = true
 	u.status = "正在检查更新…"
+	if release != nil {
+		u.status = "正在下载 " + release.Version + "…"
+	}
 	u.refresh()
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel = cancel
 	go func() {
 		defer cancel()
-		pending, err := update.Prepare(ctx, u.installed, func(v string) {
-			mygo.RunOnMain(func() {
-				u.status = "正在下载 " + v + "…"
-				u.refresh()
-			})
-		})
+		var pending *update.Pending
+		var err error
+		if release == nil {
+			update.Clean(u.installed)
+			release, err = update.Check(ctx)
+		} else {
+			pending, err = release.Download(ctx, u.installed)
+		}
 		mygo.RunOnMain(func() {
 			if u.closed {
 				return
 			}
 			u.busy, u.cancel = false, nil
-			install := u.automatic || u.manual
-			u.manual = false
 			switch {
 			case errors.Is(err, update.ErrUnpublished):
 				u.status = err.Error()
 			case err != nil:
 				u.status = "更新失败：" + err.Error()
-			case pending == nil:
-				u.status = "已是最新版本"
-			default:
+			case pending != nil:
 				u.pending = pending
-				pending = nil // ownership transferred to the UI
+				pending = nil
 				u.status = u.pending.Version + " 已就绪"
-				if install {
-					u.restart()
-				}
+			case release != nil:
+				u.available = release
+				u.status = "发现新版本 " + release.Version
+			default:
+				u.status = "已是最新版本"
 			}
 			u.refresh()
 		})
@@ -118,11 +113,6 @@ func (u *editorUpdates) check(manual bool) {
 			pending.Discard()
 		}
 	}()
-}
-
-func (u *editorUpdates) restart() {
-	u.restarting = true
-	u.quit()
 }
 
 func (u *editorUpdates) cancelRestart() {

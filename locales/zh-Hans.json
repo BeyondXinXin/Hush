@@ -401,8 +401,6 @@
   "settingsAboutVersion": "版本 {version}",
   "settingsAboutDescription": "快速、轻量的原生代码编辑器",
   "settingsCheckUpdates": "检查更新",
-  "settingAutoUpdate": "自动更新",
-  "settingAutoUpdateHint": "启动时检查新版本，下载后重启 Hush。",
   "settingEditorSelectionMode": "内容选择模式",
   "settingEditorSelectionModeHint": "选择拖动鼠标或按 Shift+方向键时使用行选择（默认）还是矩形列选择。",
   "settingEditorSelectionLine": "行选择",

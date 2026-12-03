@@ -26,8 +26,16 @@ func TestSettingsAboutUpdate(t *testing.T) {
 			t.Fatalf("missing update button for filter %q", filter)
 		}
 	}
+	u.available = &update.Release{Version: "1.2.4"}
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "下载更新"); !ok || u.busy || quits != 0 {
+		t.Fatal("showing an available release must wait for a manual download")
+	}
 	u.pending = &update.Pending{}
 	tt.Frame()
+	if quits != 0 || u.restarting {
+		t.Fatal("downloaded release must wait for a manual restart")
+	}
 	if err := tt.Click("重启并更新"); err != nil || quits != 1 || !u.restarting {
 		t.Fatalf("restart click: %v, quits %d", err, quits)
 	}

@@ -263,10 +263,6 @@ func windowOptions(devTools mygo.DevTools) mygo.WindowOptions {
 func makeWorkbenchWindow(host windowHost, opts Options, windowOpts mygo.WindowOptions) *appWindow {
 	w := New(opts)
 	w.host = host
-	if u := opts.updates; u != nil && !u.started {
-		u.started = true
-		u.setAutomatic(w.set.AutoUpdate)
-	}
 	windowOpts.BackgroundColor = theme.Current().WindowBackground()
 	windowOpts.Content = ui.View(w.View)
 	win := mygo.NewWindow(windowOpts)

@@ -30,14 +30,14 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-type release struct {
+type Release struct {
 	Version string `json:"version"`
 	Size    int64  `json:"size"`
 	SHA256  string `json:"sha256"`
 }
 
 type Pending struct {
-	release
+	Release
 	path, installed string
 }
 
@@ -61,7 +61,7 @@ func version(s string) []int {
 
 func compare(a, b string) int { return slices.Compare(version(a), version(b)) }
 
-func (r release) valid() bool {
+func (r Release) valid() bool {
 	hash, err := hex.DecodeString(r.SHA256)
 	return version(r.Version) != nil && r.Size > 0 && r.Size <= 512<<20 && err == nil && len(hash) == sha256.Size
 }
@@ -86,12 +86,12 @@ func fetch(ctx context.Context, url string) (*http.Response, error) {
 	return res, nil
 }
 
-// Prepare looks up and verifies a newer release without modifying Hush.exe.
-func Prepare(ctx context.Context, installed string, downloading func(string)) (*Pending, error) {
-	return prepare(ctx, downloadBase, installed, product.Version, downloading)
+// Check reads only the published version manifest.
+func Check(ctx context.Context) (*Release, error) {
+	return checkVersion(ctx, downloadBase, product.Version)
 }
 
-func prepare(ctx context.Context, base, installed, current string, downloading func(string)) (*Pending, error) {
+func checkVersion(ctx context.Context, base, current string) (*Release, error) {
 	check, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	res, err := fetch(check, base+"Hush-latest.json")
@@ -104,15 +104,25 @@ func prepare(ctx context.Context, base, installed, current string, downloading f
 	if err != nil {
 		return nil, err
 	}
-	var r release
+	var r Release
 	if len(data) > limit || json.Unmarshal(data, &r) != nil || !r.valid() {
 		return nil, errors.New("服务器的版本清单无效")
 	}
 	if compare(r.Version, current) <= 0 {
 		return nil, nil
 	}
-	downloading(r.Version)
-	res, err = fetch(ctx, base+"Hush-"+r.Version+"-windows-x64.exe")
+	return &r, nil
+}
+
+func (r Release) Download(ctx context.Context, installed string) (*Pending, error) {
+	return r.download(ctx, downloadBase, installed)
+}
+
+func (r Release) download(ctx context.Context, base, installed string) (*Pending, error) {
+	if !r.valid() {
+		return nil, errors.New("更新清单无效")
+	}
+	res, err := fetch(ctx, base+"Hush-"+r.Version+"-windows-x64.exe")
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +146,7 @@ func prepare(ctx context.Context, base, installed, current string, downloading f
 	return &Pending{r, out.Name(), installed}, nil
 }
 
-func copyVerified(dst io.Writer, src io.Reader, r release) error {
+func copyVerified(dst io.Writer, src io.Reader, r Release) error {
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(src, r.Size+1))
 	if err != nil {
@@ -148,7 +158,7 @@ func copyVerified(dst io.Writer, src io.Reader, r release) error {
 	return nil
 }
 
-func verifyFile(path string, r release) error {
+func verifyFile(path string, r Release) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err

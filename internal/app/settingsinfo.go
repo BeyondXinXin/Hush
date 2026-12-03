@@ -23,10 +23,12 @@ func (w *Workbench) aboutSettings(c *ui.Context, p *theme.Palette) {
 			label := locales.SettingsCheckUpdates()
 			if u != nil && u.pending != nil {
 				label = "重启并更新"
+			} else if u != nil && u.available != nil {
+				label = "下载更新"
 			}
 			button := textButton(c.Key("check-update"), p, label, buttonNormal)
 			if u != nil {
-				button.Disabled(u.busy || u.restarting).OnClick(func() { u.check(true) })
+				button.Disabled(u.busy || u.restarting).OnClick(u.advance)
 				if u.status != "" {
 					ui.Text(c, u.status).FontSize(theme.FontSmall).TextColor(p.Text2).MinWidth(0)
 				}

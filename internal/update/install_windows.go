@@ -133,7 +133,7 @@ func Apply(self, installed string, args []string) error {
 		return errors.New("更新文件无效")
 	}
 	size, err := strconv.ParseInt(args[4], 10, 64)
-	r := release{Version: args[2], SHA256: args[3], Size: size}
+	r := Release{Version: args[2], SHA256: args[3], Size: size}
 	if err != nil || !r.valid() || compare(r.Version, product.Version) <= 0 {
 		return errors.New("更新版本无效")
 	}
@@ -153,7 +153,7 @@ func Apply(self, installed string, args []string) error {
 	return replaceAndLaunch(self, installed, path, r, args[5:])
 }
 
-func replaceAndLaunch(helper, installed, path string, r release, relaunchArgs []string) error {
+func replaceAndLaunch(helper, installed, path string, r Release, relaunchArgs []string) error {
 	if err := verifyFile(path, r); err != nil {
 		return err
 	}

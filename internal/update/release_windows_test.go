@@ -58,7 +58,7 @@ func TestReleaseChecksBeforeInstalling(t *testing.T) {
 		{"0.0.11", hash, 8, true, true}, // correct checksum, invalid executable
 		{"../bad", hash, 8, false, true}, {"0.00.11", hash, 8, false, true},
 	} {
-		r := release{Version: tc.version, SHA256: tc.sha, Size: tc.size}
+		r := Release{Version: tc.version, SHA256: tc.sha, Size: tc.size}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			switch req.URL.Path {
 			case "/Hush-latest.json":
@@ -71,8 +71,13 @@ func TestReleaseChecksBeforeInstalling(t *testing.T) {
 			}
 		}))
 		target := filepath.Join(t.TempDir(), "Hush.exe")
-		fetched := false
-		p, err := prepare(context.Background(), server.URL+"/", target, "0.0.10", func(string) { fetched = true })
+		ctx := context.Background()
+		available, err := checkVersion(ctx, server.URL+"/", "0.0.10")
+		fetched := available != nil
+		var p *Pending
+		if fetched {
+			p, err = available.download(ctx, server.URL+"/", target)
+		}
 		server.Close()
 		if p != nil || (err != nil) != tc.fail || fetched != tc.fetch {
 			t.Fatalf("%+v: %v, %v, %v", tc, p, err, fetched)

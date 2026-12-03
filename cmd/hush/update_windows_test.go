@@ -38,7 +38,11 @@ func TestMain(m *testing.M) {
 		if err == nil {
 			http.DefaultTransport = testReleaseTransport{target, http.DefaultTransport}
 			var p *update.Pending
-			p, err = update.Prepare(context.Background(), installed, func(string) {})
+			var release *update.Release
+			release, err = update.Check(context.Background())
+			if err == nil && release != nil {
+				p, err = release.Download(context.Background(), installed)
+			}
 			if err == nil && p != nil {
 				err = p.StartHelper([]string{"--goto", "file with spaces.go:8:2"})
 			} else if err == nil {

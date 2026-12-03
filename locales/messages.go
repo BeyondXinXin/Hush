@@ -1603,14 +1603,6 @@ func SettingsCheckUpdates() string {
 	return Catalog.Format("zh-Hans", "settingsCheckUpdates", nil)
 }
 
-func SettingAutoUpdate() string {
-	return Catalog.Format("zh-Hans", "settingAutoUpdate", nil)
-}
-
-func SettingAutoUpdateHint() string {
-	return Catalog.Format("zh-Hans", "settingAutoUpdateHint", nil)
-}
-
 func SettingEditorSelectionMode() string {
 	return Catalog.Format("zh-Hans", "settingEditorSelectionMode", nil)
 }
